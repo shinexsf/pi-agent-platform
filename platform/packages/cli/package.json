@@ -1,5 +1,5 @@
 {
-  "name": "@shinexsf/cli",
+  "name": "@shinexsf/pi-server",
   "version": "0.0.2-alpha.1",
   "description": "CLI for installing, running, and managing the pi-agent-platform server",
   "type": "module",

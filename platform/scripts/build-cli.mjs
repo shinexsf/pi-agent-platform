@@ -64,8 +64,7 @@ function git(args) {
 /**
  * 写 `dist/build-info.json` —— `--version` / `/api/health` 的可读版本来源。
  * `dirty` 只看 platform/ 下的源码目录，避免文档改动把每次构建都标成脏。
- */
-function writeBuildInfo(cliPkg) {
+ */function writeBuildInfo(cliPkg) {
   const commit = git(['rev-parse', '--short=12', 'HEAD']) || 'unknown';
   const dirty =
     git([
@@ -87,6 +86,80 @@ function writeBuildInfo(cliPkg) {
   };
   writeFileSync(path.join(CLI_DIST, 'build-info.json'), JSON.stringify(info, null, 2) + '\n', 'utf8');
   log(`  build-info: ${info.version}+${info.buildId}${dirty ? ' (dirty)' : ''}`);
+}
+
+/**
+ * 源码随包：`dist/sources/` 下保持仓库内相对路径，便于在别的机器上直接读/重建。
+ *
+ * 判据：**运行期代码的源**（apps/worker/packages 的 src）+ 随包插件全家
+ * （含其 web-src/ 与 skills/）+ 打包脚本 + 两份 manifest。
+ * 不包：node_modules、dist、public、lockfile 之外的构建缓存。
+ */
+function copySources() {
+  const out = path.join(CLI_DIST, 'sources');
+  rmSync(out, { recursive: true, force: true });
+  mkdirSync(out, { recursive: true });
+
+  const skip = (srcPath) => {
+    const segs = srcPath.split(/[\\/]/);
+    return segs.includes('node_modules') || segs.includes('dist');
+  };
+  const trees = [
+    'apps/pi-agent-server/src',
+    'apps/pi-agent-web/src',
+    'apps/pi-agent-ide/src',
+    'workers/session-worker/src',
+    'plugins',
+    'scripts',
+  ];
+  let count = 0;
+  for (const rel of trees) {
+    const src = path.join(PLATFORM_DIR, rel);
+    if (!existsSync(src)) continue;
+    cpSync(src, path.join(out, rel), { recursive: true, filter: (p) => !skip(p) });
+    count += 1;
+  }
+  // `packages/` 必须逐包拷：整树拷会把自己（packages/cli/dist）包进目标目录，
+  // Node 的 cpSync 会以 "Cannot copy X to a subdirectory of self" 直接报错。
+  const pkgRoot = path.join(PLATFORM_DIR, 'packages');
+  for (const entry of readdirSync(pkgRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const from = path.join(pkgRoot, entry.name);
+    const to = path.join(out, 'packages', entry.name);
+    if (existsSync(path.join(from, 'src'))) {
+      cpSync(path.join(from, 'src'), path.join(to, 'src'), {
+        recursive: true,
+        filter: (p) => !skip(p),
+      });
+    }
+    for (const f of ['package.json', 'README.md', 'tsconfig.json']) {
+      const src = path.join(from, f);
+      if (!existsSync(src)) continue;
+      mkdirSync(to, { recursive: true });
+      cpSync(src, path.join(to, f));
+    }
+    count += 1;
+  }
+  // 重建所需的最小清单
+  for (const f of ['package.json', 'pnpm-workspace.yaml', 'pnpm-lock.yaml', 'tsconfig.json']) {
+    const src = path.join(PLATFORM_DIR, f);
+    if (existsSync(src)) cpSync(src, path.join(out, f));
+  }
+  writeFileSync(
+    path.join(out, 'README.md'),
+    [
+      '# sources/',
+      '',
+      '本目录是**随包发布的源码**（与 `dist/` 的编译产物一一对应）。',
+      '',
+      `- 来源 commit：\`${git(['rev-parse', 'HEAD'])}\``,
+      '- 目录结构与仓库内 `platform/` 保持一致（少 node_modules / dist / public）',
+      '- 重建：`pnpm install && pnpm pack:cli`',
+      '',
+    ].join('\n'),
+    'utf8',
+  );
+  log(`  sources: ${count} 棵树 → ${path.relative(PLATFORM_DIR, out)}`);
 }
 
 /**
@@ -297,6 +370,9 @@ async function main() {
   // 版本可读化：必须在 check-packaged / pack 之前写进 dist，才能随包发出去。
   log('step 9a/10: write dist/build-info.json（--version / /api/health 的版本来源）');
   writeBuildInfo(cliPkg);
+
+  log('step 9a2/10: copy sources → dist/sources（源码随包，不只有编译产物）');
+  copySources();
 
   log('step 9b/10: static packaged check（产物自洽性，失败则不产 tgz）');
   try {
