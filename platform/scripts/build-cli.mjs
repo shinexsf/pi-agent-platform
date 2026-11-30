@@ -22,6 +22,7 @@
  */
 
 import { spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, readdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -41,6 +42,51 @@ const BUNDLED_PLUGINS_DIR = path.join(PLATFORM_DIR, 'plugins');
 
 function log(msg) {
   process.stdout.write(`[build-cli] ${msg}\n`);
+}
+
+/**
+ * `pnpm pack` 的产物名规则（npm 惯例）：`@scope/name` → `scope-name-<version>.tgz`，
+ * 无 scope 时就是 `name-<version>.tgz`。不写死前缀，改名时只改 package.json。
+ */
+function tarballNameFor(pkg) {
+  return `${pkg.name.replace(/^@/, '').replace('/', '-')}-${pkg.version}.tgz`;
+}
+
+/** 只在 git 可用时取值；不可用（如离线拷贝的源码）就给空串，不阻断构建。 */
+function git(args) {
+  try {
+    return execFileSync('git', args, { cwd: PLATFORM_DIR, encoding: 'utf8' }).trim();
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * 写 `dist/build-info.json` —— `--version` / `/api/health` 的可读版本来源。
+ * `dirty` 只看 platform/ 下的源码目录，避免文档改动把每次构建都标成脏。
+ */
+function writeBuildInfo(cliPkg) {
+  const commit = git(['rev-parse', '--short=12', 'HEAD']) || 'unknown';
+  const dirty =
+    git([
+      'status',
+      '--porcelain',
+      '--',
+      'packages',
+      'apps',
+      'workers',
+      'plugins',
+    ]) !== '';
+  const builtAt = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  const info = {
+    version: cliPkg.version,
+    commit,
+    dirty,
+    builtAt,
+    buildId: `${commit}.${builtAt}`,
+  };
+  writeFileSync(path.join(CLI_DIST, 'build-info.json'), JSON.stringify(info, null, 2) + '\n', 'utf8');
+  log(`  build-info: ${info.version}+${info.buildId}${dirty ? ' (dirty)' : ''}`);
 }
 
 /**
@@ -248,11 +294,15 @@ async function main() {
   // 渠道不再随包 → 依赖清单不再需要扫描合并；`pnpm pack` 仍要读 cli/package.json 的版本号。
   const cliPkg = JSON.parse(readFileSync(path.join(CLI_DIR, 'package.json'), 'utf8'));
 
+  // 版本可读化：必须在 check-packaged / pack 之前写进 dist，才能随包发出去。
+  log('step 9a/10: write dist/build-info.json（--version / /api/health 的版本来源）');
+  writeBuildInfo(cliPkg);
+
   log('step 9b/10: static packaged check（产物自洽性，失败则不产 tgz）');
   try {
     await run('node', [path.join(PLATFORM_DIR, 'scripts', 'check-packaged.mjs'), '--dist', CLI_DIST]);
   } catch {
-    const stale = path.join(CLI_DIR, `pi-server-${cliPkg.version}.tgz`);
+    const stale = path.join(CLI_DIR, tarballNameFor(cliPkg));
     if (existsSync(stale)) {
       process.stderr.write(
         `[build-cli] 产物自检未通过；上次留下的 ${stale} 未被更新，请勿使用\n`,
@@ -266,7 +316,7 @@ async function main() {
   // not in the workspace root.
   await run('pnpm', ['pack'], { cwd: CLI_DIR });
 
-  const tarballName = `pi-server-${cliPkg.version}.tgz`;
+  const tarballName = tarballNameFor(cliPkg);
   const expectedPath = path.join(CLI_DIR, tarballName);
   const strayPath = path.join(PLATFORM_DIR, tarballName);
   if (existsSync(strayPath) && strayPath !== expectedPath) {

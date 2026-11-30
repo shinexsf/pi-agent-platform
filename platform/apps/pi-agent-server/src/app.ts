@@ -30,6 +30,7 @@ import { createActionsRouter, createInteropRouter, createRuntimeMethodsRouter } 
 import { startTimeoutScanner } from '@pi-agent-platform/core';
 import { existsSync } from 'node:fs';
 import { createSpaFallback } from './static-spa.js';
+import { SERVER_VERSION } from './version.js';
 import { listAvailableModels } from './model-registry.js';
 import type { config as ServerConfig } from './config.js';
 import type { DB } from '@pi-agent-platform/core/db';
@@ -74,7 +75,9 @@ export async function createServerApp(deps: ServerAppDeps): Promise<ServerApp> {
   mountStaticDir(app, '/web/', path.join(publicBaseDir, 'web'), '/web/');
 
   // API routes
-  app.get('/api/health', (c) => c.json({ status: 'ok', uptime: process.uptime() }));
+  app.get('/api/health', (c) =>
+    c.json({ status: 'ok', uptime: process.uptime(), ...SERVER_VERSION }),
+  );
   // Global model registry — used by the IDE "Add Agent" dialog to populate a
   // dropdown instead of letting users type `provider/modelId` by hand.
   app.get('/api/models', async (c) => c.json(await listAvailableModels()));

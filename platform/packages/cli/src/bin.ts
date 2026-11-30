@@ -4,6 +4,8 @@
  */
 
 import { Command } from 'commander';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { startCommand } from './commands/start.js';
 import { stopCommand } from './commands/stop.js';
 import { statusCommand } from './commands/status.js';
@@ -18,12 +20,37 @@ import {
   pluginCheckCommand,
 } from './commands/plugin.js';
 
+/**
+ * `--version` 输出：`<package.json version>`，打包态再拼上 `+<commit>.<builtAt>`。
+ *
+ * 两处都是**必须动态读**的：以前这里是硬编码 `0.0.1-alpha`，于是运行中的实例永远
+ * 无法被判断版本（升级 runbook §0.3 的"只能看产物形状"就是它造成的）。
+ * `build-info.json` 由 `scripts/build-cli.mjs` 写进 `dist/`，dev/tsx 下不存在 → 回落。
+ */
+function resolveVersion(): string {
+  let base = 'unknown';
+  try {
+    const req = createRequire(import.meta.url);
+    base = (req('../package.json') as { version?: string }).version ?? 'unknown';
+  } catch {
+    return base;
+  }
+  try {
+    const info = JSON.parse(
+      readFileSync(new URL('./build-info.json', import.meta.url), 'utf8'),
+    ) as { buildId?: string };
+    return info.buildId ? `${base}+${info.buildId}` : base;
+  } catch {
+    return base;
+  }
+}
+
 const program = new Command();
 
 program
   .name('pi-server')
   .description('CLI for managing the pi-agent-platform server')
-  .version('0.0.1-alpha');
+  .version(resolveVersion());
 
 program
   .command('start')

@@ -77,33 +77,55 @@ function registerRoutes(http, gateway) {
   http({
     method: "GET",
     path: "/events",
-    handler: () => {
+    handler: (req) => {
       const encoder = new TextEncoder();
       let unsubscribe;
       let heartbeat;
+      let closed = false;
+      const cleanup = () => {
+        if (closed) return;
+        closed = true;
+        unsubscribe?.();
+        unsubscribe = void 0;
+        if (heartbeat) clearInterval(heartbeat);
+        heartbeat = void 0;
+      };
       const stream = new ReadableStream({
         start(controller) {
           const write = (event, data) => {
+            if (closed) return;
+            const queued = controller.desiredSize;
+            if (queued !== null && queued < -256) {
+              cleanup();
+              try {
+                controller.close();
+              } catch {
+              }
+              return;
+            }
             try {
               controller.enqueue(encoder.encode(`event: ${event}
 data: ${JSON.stringify(data)}
 
 `));
             } catch {
+              cleanup();
             }
           };
+          req.signal?.addEventListener("abort", cleanup, { once: true });
           for (const entry of gateway.recentLogs()) write("channel-log", entry);
           unsubscribe = gateway.onLog((entry) => write("channel-log", entry));
           heartbeat = setInterval(() => {
+            if (closed) return;
             try {
               controller.enqueue(encoder.encode(": ping\n\n"));
             } catch {
+              cleanup();
             }
           }, 15e3);
         },
         cancel() {
-          unsubscribe?.();
-          if (heartbeat) clearInterval(heartbeat);
+          cleanup();
         }
       });
       return new Response(stream, {
