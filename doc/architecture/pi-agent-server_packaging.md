@@ -1,35 +1,40 @@
 # pi-agent-server Packaging & Distribution
 
-> 把 server + worker + IM channels + SPA 聚合成一个 npm 分发包（`pi-server`），通过 `npm install -g` 部署。
+> 把 server + worker + bundled 插件 + 两份 SPA 聚合成一个 npm 分发包（**`@shinexsf/pi-server`**，命令名仍是 `pi-server`），
+> 通过私有 registry + `npm install -g` 部署。
 >
 > 关联：OpenSpec change `cli-packaging`（私域），dev-journal（私域）
 
 ## 目标
 
-- **单一 npm 包**：`pi-server`（npm 包名 = 命令名）
+- **单一 npm 包**：`@shinexsf/pi-server`（包名与命令名分开：bin 仍叫 `pi-server`）
 - **跨平台 1 tarball**：Windows + Linux + macOS 共用，靠 `npm install` 时自动拉对应平台 native binary
 - **dev 态零侵入**：仍可 `pnpm dev:server` 跑，原有开发流不变
 - **数据跟代码分离**：`~/.pi/server/` 装数据，升级只动 npm 全局包目录
-- **零基础设施依赖**：不用 Docker、不上公开 npm registry、不用 PM2 / systemd
+- **零基础设施依赖（除一个私有 registry）**：不用 Docker、不上公开 npm registry、不用 PM2 / systemd；
+  但**分发依赖一台内网 verdaccio**（只承载 `@shinexsf` 这个 scope，是唯一单点）
 
 ## 打包产物
 
-`pi-server-X.Y.Z.tgz` (~3-20 MB) 内容：
+`shinexsf-pi-server-X.Y.Z.tgz` (~8.5 MB，含源码) 内容：
 
 ```
 package/
-├── package.json              # name=pi-server, bin={pi-server: ./bin/pi-server.js}
+├── package.json              # name=@shinexsf/pi-server, bin={pi-server: ./bin/pi-server.js}
 ├── README.md
 ├── bin/pi-server.js          # shebang 薄壳，import('../dist/bin.js')
 └── dist/
-    ├── server/               # 编译后 server（含 im-gateway / channels / public SPA）
+    ├── build-info.json       # { version, commit, dirty, builtAt, buildId } ← --version / /api/health 的来源
+    ├── server/               # 编译后 server
     │   ├── index.js
     │   ├── public/{ide,web}/  # Vue 3 SPA 构建产物
-    │   └── channels/         # IM 渠道包（manifest + channel-{wechat,qq}/dist/，不含 admin/__tests__/*.d.ts/*.map）
+    │   ├── plugins/          # bundled 插件（server/web/skills 三个装载点 + package.json）
+    │   └── plugin-types/     # vendored .d.ts（`plugin check` 用）
     ├── worker/               # 编译后 worker
     │   └── index.js
-    └── node_modules/@pi-agent-platform/   # 6 个 workspace 运行时包（见下）
-        └── {shared-types,channel-types,api-types,ipc-protocol,sdk-integration,plugin-types}/
+    ├── sources/              # 源码随包（apps/workers/packages 的 src + 插件全家 + 打包脚本 + manifest + lockfile）
+    └── node_modules/@pi-agent-platform/   # workspace 运行时包（见下）
+        └── {shared-types,api-types,ipc-protocol,sdk-integration,plugin-types,core,event-projection}/
 ```
 
 **不含**：
@@ -37,7 +42,9 @@ package/
 - `*.tgz`（产物）
 - `data.db*`（运行时数据）
 - `logs/`（运行时日志）
+- 插件的 `config.json` / `state/`（渠道连接凭据与运行期状态；发布前必须核对）
 - 参考项目源码 / 私人文档（不随仓库发布）
+- `dist/sources/` 只是"能读懂、能重建"的源码副本，不参与运行期解析
 - 渠道包的 `admin/`、`__tests__/`、`*.d.ts`、`*.map`（web 半部由 Vite 从 `src` 打进 SPA，server 从不加载）
 
 ## workspace 运行时包
@@ -57,7 +64,7 @@ package/
 `build-cli.mjs`（决定复制哪些）与 `check-packaged.mjs`（校验是否都进去了）import。
 早先两处各硬编码一份、靠注释"保持一致"人肉同步，结果插件机制引入 `plugin-types` 时漏了一处
 （产物缺包 → 装完启动 `ERR_MODULE_NOT_FOUND`）。
-**不用 esbuild 内联**：`dist/{server,worker,channels}` 大量用 `import.meta.url` 推导 channels 目录、public 目录、
+**不用 esbuild 内联**：`dist/{server,worker}` 大量用 `import.meta.url` 推导 public 目录、插件目录、
 worker 入口候选路径，内联会移动这些锚点；发真模块可让打包态与 dev 态解析语义一致。
 
 新增跨包 runtime import 时必须把对应包加进 `scripts/pack-manifest.mjs` 的 `RUNTIME_PACKAGES`
@@ -72,25 +79,25 @@ pnpm pack:cli
 # = node scripts/build-cli.mjs
 ```
 
-**10 步**：
+**10 步**（`scripts/build-cli.mjs`，编号与脚本日志一致）：
 
-1. 编译 CLI 自己（`tsc` 产出 `packages/cli/dist/{bin,daemon,paths,env,logger}.js`）
-2. 编译 workspace（`pnpm -r build`：server + worker + channels + SPA）
-3. 拷贝 `channels/shared/` 到 `cli/dist/server/channels/shared/`（plain JS，无 TS 编译）
+1. 清空 `cli/dist`，编译 CLI 自己（`pnpm --filter pi-server build`）
+2. 清空 server / worker 的 `dist`（tsc 不删旧产物，不清会把搬迁前的死文件打进包），
+   `pnpm -r build` 编译 server + worker + packages
 4. SPA 构建（`pnpm build:ide` + `pnpm build:web`，copy 到 `server/public/`）
-5. 清空 `worker/` + `vendor/` + `channels/` + `node_modules/`，copy `server/dist/` 到 `cli/dist/server/`
-5b. 重拷 `channels/shared/`（step 5 被清掉）
-5c. 打包 workspace 运行时包到 `cli/dist/node_modules/@pi-agent-platform/`（manifest 路径改写）
-6. 拷贝 `server/public/{ide,web}/` 到 `cli/dist/server/public/`
-7. 拷贝 `worker/dist/` 到 `cli/dist/worker/`
-8. 拷贝 `channels/{manifest.json,<name>/dist/}` 到 `cli/dist/server/channels/`（排除 admin/__tests__/d.ts/map）
-9. 扫描 `channels/*/package.json` 的 `dependencies`，合并去重写入 `cli/package.json`
-9b. **产物静态自检**（[`scripts/check-packaged.mjs`](../../platform/scripts/check-packaged.mjs)），不过则 exit 1、不产 tgz
-10. `pnpm pack` 在 `packages/cli/` 下产 `pi-server-X.Y.Z.tgz`
-
-构建脚本：[`scripts/build-cli.mjs`](../../platform/scripts/build-cli.mjs)（plain Node.js + ESM）。
-**跨平台**：命令执行走 `spawn(cmd, args, { cwd })`，不拼 `cd /d`（cmd.exe 专用语法）——
-Windows / WSL / Linux 都能直接跑 `pnpm pack:cli`。
+5. 清空 `cli/dist/{server,worker,vendor,node_modules}`，copy `server/dist/` 到 `cli/dist/server/`
+5b. 打包 workspace 运行时包到 `cli/dist/node_modules/@pi-agent-platform/`（manifest 路径改写，
+   清单唯一来源 `scripts/pack-manifest.mjs` 的 `RUNTIME_PACKAGES`）
+6. copy `server/public/{ide,web}/` 到 `cli/dist/server/public/`
+7. copy `worker/dist/` 到 `cli/dist/worker/`
+8b. 编译随包插件四个装载点的 `src/*.ts`（`scripts/build-plugins.mjs`，esbuild，**先编译再拷贝**），
+   然后 copy `platform/plugins/` 到 `cli/dist/server/plugins/`（排除 `src/`、`node_modules`、`*.ts`、`*.map`）
+8c. copy `plugin-types/*.d.ts` 到 `cli/dist/server/plugin-types/`（`plugin check` 要用）
+9a. 写 `cli/dist/build-info.json`（version / commit / dirty / builtAt / buildId）
+9a2. 拷源码到 `cli/dist/sources/`（逐包拷——整树拷会把 `packages/cli/dist` 包进目标，`cpSync` 直接报
+   "Cannot copy X to a subdirectory of self"）
+9b. **产物静态自检**（`scripts/check-packaged.mjs`），不过则 exit 1、不产 tgz
+10. `pnpm pack` 产出 tarball；文件名由包名推导（`@shinexsf/pi-server` → `shinexsf-pi-server-<ver>.tgz`）
 
 ## 产物静态自检
 
@@ -100,8 +107,8 @@ Windows / WSL / Linux 都能直接跑 `pnpm pack:cli`。
 
 | 规则 | 查什么 |
 |---|---|
-| `A.artifact` | `bin/pi-server.js`、`dist/bin.js`、`server/index.js`、`worker/index.js`、`channels/manifest.json`、`public/{web,ide}/index.html` + `assets` 至少一个 `.js`、6 个 workspace 包齐全 |
-| `B.channel` | `manifest.json` 每个渠道 → `server/channels/<name>/dist/index.js` 存在 |
+| `A.artifact` | `bin/pi-server.js`、`dist/bin.js`、`server/index.js`、`worker/index.js`、`public/{web,ide}/index.html` + `assets` 至少一个 `.js`、workspace 运行时包齐全 |
+| `B.pluginSkill` | 随包插件的 `skills/**/SKILL.md` 必须存在（漏了不会 degraded，只会静默少一份技能） |
 | `C.manifest` | cli `bin`/`main`、workspace 包 `main`/`exports` 目标文件存在 |
 | `D.relative` | 产物内相对导入指向存在的文件 |
 | `D.workspace` | `@pi-agent-platform/*` 必须解析到产物内目录（回落 monorepo symlink 也算失败） |
@@ -113,10 +120,43 @@ native binding 加载、运行期 `import.meta.url` 锚点是否指向正确目�
 
 **约束**：改动跨包 runtime import 或打包脚本 → 必须跑一次 `pnpm pack:cli`（见根 `AGENTS.md`）。
 
+## 版本语义与分发
+
+**三个版本概念分开**（混用会得出错误结论）：
+
+| 层 | 含义 | 现状 |
+|---|---|---|
+| 源码版本 | 各 workspace 包的 `version` | **锁步**：内部包不独立 bump（单体 tgz 只发一次，独立号只是标签） |
+| 契约版本 | `piServer.apiVersion` | 粗粒度（`"1"`）；插件与宿主的**平台兼容声明 `requires.platform` 尚不存在** |
+| 分发版本 | 主包 tgz / 插件包 | 主包两层：base（人控）+ `.N`（发布脚本递增）；插件从 `0.0.1` 起独立 semver |
+
+**两层版本规则**：base `0.0.2-alpha` 由人决定（跨越了多大的变更），序号 `.N` 由发布脚本每次 +1；
+发布版本**永远形如 `<base>.<N>`**。`npm version patch` 在 prerelease 上会丢掉 `-alpha` 后缀，所以只能走
+`npm version prerelease --preid=alpha`，base 变更只能显式写版本。
+
+**dist-tag**：所有版本都带 `-alpha`，npm 默认不会把它们当 `latest` 解析，因此发布固定 `--tag alpha`，
+并且**发布后同步 `latest`** —— 否则 `npm i -g @shinexsf/pi-server` 会静默装到旧版。
+
+**分发拓扑**（地址因客户端所处网络而异，这是实测结论）：
+
+| 客户端 | registry 地址 | 原因 |
+|---|---|---|
+| WSL（与 registry 同机） | `127.0.0.1:4873` | mirrored 网络下 localhost 直达 Windows 栈 |
+| wslc 测试容器 | `10.10.1.2:4873`（备选 `172.26.224.1`） | 容器**不能**用宿主 LAN IP：wslc 那层也持有同一 IP，包被它自己接走（0ms RST） |
+| 其他物理机 | 宿主 LAN IP | — |
+
+**客户端只把 `@shinexsf` 指到私有源**；registry 不配 uplinks，因此它永远收不到第三方请求，
+也就没有缓存/穿透问题，代价是它是唯一单点（`storage/.verdaccio-db.json` 里的 secret 必须与存储一起备份，
+否则所有客户端 token 失效）。
+
+**升级要有回滚材料**：每次发布保留 tgz 与 sha256 归档；装新包前先卸旧包名——
+`pi-server` 与 `@shinexsf/pi-server` 的 bin 同名，npm 拒绝覆盖别人的 bin（`EEXIST`）。
+
 ## 打包态验证（干净环境装一遍）
 
 静态自检能拦"产物缺件"，拦不住"装进干净机器能不能跑"——那是部署环境的事，但发版前
-至少要自己做一轮最小验证：**把 tgz 装进一个干净容器、起服务、从外部打 API**。
+至少要自己做一轮最小验证：**在一个干净容器里从 registry 装包、起服务、从外部打 API**。
+装的是**registry 上的包**（不是工作区产物），所以"发布 → 安装 → 冒烟"是一条真链路。
 
 做法（WSL 开发机上的常驻容器，脚本见本地 skill `packaged-test`，不进仓库）：
 
@@ -125,22 +165,30 @@ native binding 加载、运行期 `import.meta.url` 锚点是否指向正确目�
 | 镜像 | `pi-packtest:ubuntu2604-node24`（与宿主同版本：Ubuntu 26.04 + Node 24） |
 | 容器 | `pi-packtest` 常驻，数据卷 `pi-packtest-data` → `/root/.pi`（凭据 / DB / **全局 npm 包**） |
 | 端口 | `127.0.0.1:9911` → 容器内 `9102`（容器内 `config.env` 的 `PORT` 必须对齐） |
-| 进包方式 | 只挂 tgz 所在的临时目录（:ro），不挂整棵仓库 |
+| 进包方式 | **容器内 `npm i -g @shinexsf/pi-server@<ver>`**；容器 `/root/.npmrc` 由脚本写入 scope registry + token（不挂 tgz、不拷产物） |
 
-日常三步：`pack`（`pnpm pack:cli` + 拷 tgz）→ `install`（容器内 `npm i -g --prefix /root/.pi/npm-global`
-+ 重启 `pi-server`）→ `verify`（health / models / agents / 版本）。
+日常三步：`publish`（发一版到 registry）→ `install`（容器内探测可达的 registry 地址 → 写 `.npmrc` →
+`npm i -g --prefix /root/.pi/npm-global @shinexsf/pi-server@<ver>` → 重启）→ `verify`（health / models /
+agents / bundled 插件 / 插件路由 / 动作目录 / 版本）。
 
-四个非显然的坑：`wslc run` 没有 `--sleep`（常驻靠镜像 `CMD ["sleep","infinity"]`）；
+六个非显然的坑：`wslc run` 没有 `--sleep`（常驻靠镜像 `CMD ["sleep","infinity"]`）；
 全局包必须装在数据卷前缀里，否则重建容器就丢；容器内端口要与发布映射一致；
-`npm i -g` 默认跳过 postinstall，需 `--allow-scripts=better-sqlite3,@google/genai,protobufjs`。
+`npm i -g` 默认跳过 postinstall，需 `--allow-scripts=better-sqlite3,@google/genai,protobufjs`；
+**容器内不能用宿主 LAN IP**（mirrored 网络持有同一 IP → 0ms RST，要用非镜像的宿主地址）；
+**旧包名 `pi-server` 与新包 bin 同名**（升级必须先卸旧包，否则 `EEXIST`）。
+另有一条环境级陷阱：容器数据卷里残留的历史实验插件可能把 `/api/p/*` 挂死（`/api/health` 仍正常），
+排查前先确认注册表是干净的。
 
 **不覆盖**：容器内扩展装载链路（`pi-web-access` 等 package 解析）、mock provider 行为——这两块目前仍只在 dev 态验过。
 
 ## 部署与启动
 
 ```bash
-# 在能访问 GitHub 或预编译 binary 的机器上
-npm install -g ./pi-server-0.0.1-alpha.tgz
+# 客户端只把 @shinexsf 指到私有源（见上表选地址），其他包仍走公网
+#   @shinexsf:registry=http://<registry>/  +  //<registry>/:_authToken=<token>
+
+npm install -g @shinexsf/pi-server@alpha     # 装最新预发布
+npm install -g @shinexsf/pi-server@0.0.2-alpha.2   # 装指定版（= 回滚方式）
 
 # 之后任何位置都能用 pi-server 命令
 pi-server start     # 后台启动，pidfile 写入 ~/.pi/server/run/server.pid
@@ -160,13 +208,15 @@ pi-server stop      # 优雅停止
 └── run/server.pid        ← 守护进程 PID
 ```
 
-升级 = 装新 tarball（`npm install -g ./pi-server-X.Y.Z.tgz`）+ `pi-server start`，**数据不动**。
+升级 = `npm i -g @shinexsf/pi-server@<ver>` + `pi-server start`，**数据不动**。
+从旧包名（`pi-server`）迁过来时要先 `npm rm -g pi-server` 并清掉残留 bin shim——两者 bin 同名。
+`pi-server --version` 输出 `<version>+<commit>.<builtAt>`，多机核对版本就靠它（以前是硬编码字面量）。
 
 ## 双模式启动机制
 
 `PI_SERVER_CLI=1` 环境变量是 **marker**：CLI spawn server 时注入它，server 检测到就走"打包态"路径解析。
 
-CLI spawn server 时注入 8 个环境变量（另强制覆盖 `PORT='9006'`）：
+CLI spawn server 时注入以下环境变量（另强制覆盖 `PORT='9006'`）：
 
 | 变量 | 值 | 用途 |
 |---|---|---|
@@ -175,7 +225,6 @@ CLI spawn server 时注入 8 个环境变量（另强制覆盖 `PORT='9006'`）�
 | `WORKER_DIST_DIR` | `<global>/dist/worker` | worker 入口绝对路径 |
 | `PI_DATA_DIR` | `<dataRoot>/data` | sqlite 目录 |
 | `PI_ATTACHMENTS_ROOT` | `<dataRoot>/attachments` | 上传目录 |
-| `CHANNELS_DIR` | `<global>/dist/server/channels` | 渠道 manifest + 包路径 |
 | `PUBLIC_DIR` | `<global>/dist/server/public` | SPA 路径 |
 | `PI_LOG_FILE` | `<dataRoot>/logs/server.log` | 结构化日志落盘路径（RollingFileSink 固定名 + 归档，见 logging 文档） |
 
@@ -195,41 +244,19 @@ function resolveX(): string {
 涉及文件：
 - `worker-pool.ts` 的 `resolveWorkerEntry()`
 - `config.ts` 的 `databasePath` / `attachmentsDir`
-- `im-gateway/channel-loader.ts` 的 `findManifest()` + `loadChannel()`
+- 插件装载器（`dist/server/plugins/` 目录即事实）与 `dist/server/public/`
 - `index.ts` 的 `resolvePublicDir()`
 
 **为什么用 marker 而不是"看 cwd"**：
 - cwd 在 detached 进程下不可靠（PID 1 启动时 cwd 可能被重置）
 - marker 显式，比"猜你在不在打包态"安全
 
-## 渠道打包策略
+## 渠道 / 插件打包策略
 
-IM channels（wechat + qq）在 dev 态直接 `import('channels/<name>/src/index.ts')`（tsx 实时编译）。打包态必须改成 `import('<dist-server-channels>/<name>/dist/index.js')`。
-
-**问题**：channel 源码 `import { logger } from '@pi-agent-platform/server/im-gateway/logger'` 引 workspace 内部包，打包后 npm 装不到。
-
-**解决**：
-
-1. **新建 `channels/shared/`（plain JS）**：
-   - `logger.js` — pino logger 副本（~10 行）
-   - `channel-registry.js` — channel registry 副本（用 globalThis 共享 state）
-   - `*.d.ts` — 类型 stub
-
-2. **channel 改 import**：
-   ```ts
-   // 改前
-   import { logger } from '@pi-agent-platform/server/im-gateway/logger';
-   import { registerChannel } from '@pi-agent-platform/server/im-gateway/channel-registry';
-   // 改后
-   import { logger } from '../../shared/logger.js';
-   import { registerChannel } from '../../shared/channel-registry.js';
-   ```
-
-3. **globalThis 共享 state**：server 端 `channel-registry.ts` 和 channels 的 `shared/channel-registry.js` 都通过 `globalThis['__pi_agent_platform_channel_registry__']` 共享 Map——同一进程，写入同一个 Map
-
-4. **构建脚本**：把 `channels/shared/` 整个目录拷贝到 `cli/dist/server/channels/shared/`（plain JS 无需编译）
-
-5. **channel 业务依赖平铺到 CLI 顶层 deps**：构建脚本扫描 `channels/*/package.json` 的 `dependencies` 字段，合并去重写入 `cli/package.json`——避免重复安装
+渠道模型已退役：IM 已下沉为 bundled 插件，非 bundle 渠道与功能插件走「插件目录注册」。
+随包（bundled）插件的四个装载点由 `scripts/build-plugins.mjs` 把 `src/*.ts` 用 esbuild 编译成原生 ESM，
+**先编译再拷贝**进 `dist/server/plugins/<id>/`；非 bundle 插件不进 tgz，由用户自己安装。
+细节见文末「随包插件与插件类型」一节。
 
 ## 跨平台 native binding
 
