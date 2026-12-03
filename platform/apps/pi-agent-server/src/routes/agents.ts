@@ -102,6 +102,13 @@ export function createAgentsRouter(
     if (!body.name || !body.workspacePath || !body.model) {
       return c.json({ error: 'Missing required fields: name, workspacePath, model' }, 400);
     }
+    // 前端会拼 `workspaceRoot/<agent名>` 作为默认值 —— 目录多半还不存在。
+    // 不建的话 agent 建得出来、每个会话都 400（sessions 路由 existsSync 校验）。
+    try {
+      await fs.mkdir(body.workspacePath, { recursive: true });
+    } catch (err) {
+      return c.json({ error: `Cannot create workspace directory: ${(err as Error).message}` }, 400);
+    }
     const created = agentRepo.create({
       ...body,
       config: body.config ? normalizeAgentConfig(body.config) : body.config,
@@ -113,6 +120,14 @@ export function createAgentsRouter(
   router.post('/:id', async (c) => {
     const id = c.req.param('id');
     const body = (await c.req.json()) as UpdateAgentRequest;
+    // 改了 workspacePath 同样要目录存在（否则下次开会话 400）。
+    if (body.workspacePath) {
+      try {
+        await fs.mkdir(body.workspacePath, { recursive: true });
+      } catch (err) {
+        return c.json({ error: `Cannot create workspace directory: ${(err as Error).message}` }, 400);
+      }
+    }
     // Normalize on write too: missing resource fields become empty lists, so the row
     // itself carries the explicit contract (no inheritance layer anywhere).
     const updated = agentRepo.update(id, {

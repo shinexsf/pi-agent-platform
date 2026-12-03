@@ -120,6 +120,10 @@ export function startServer(): StartResult {
 
   const env: NodeJS.ProcessEnv = {
     ...process.env,
+    // `<dataRoot>/config.env` 的显式配置覆盖 shell 环境变量（如 WORKSPACE_ROOT）。
+    // 必须排在下面的固定注入项之前：PI_SERVER_CLI / PI_DATA_DIR 等打包态不变量
+    // 不接受 config.env 覆盖（改了会把数据目录指到别处）。
+    ...getUserConfig(),
     // Never inherit the shell PORT (it may be set to an unrelated value by the
     // agent/CI environment). Priority: ~/.pi/server/config.env PORT > 9006.
     PORT: String(resolveServerPort()),

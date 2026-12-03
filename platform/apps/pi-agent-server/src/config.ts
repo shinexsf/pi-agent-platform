@@ -121,7 +121,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     databasePath,
     workerStartupTimeoutMs: parseIntStrict('WORKER_STARTUP_TIMEOUT_MS', env.WORKER_STARTUP_TIMEOUT_MS, 5000), // default 5s — pi SDK load takes ~1s (auth + models). 200ms was wishful.
     workerStopTimeoutMs: 5_000,   // invariants: SIGTERM → 5s → SIGKILL
-    workspaceRoot: env.WORKSPACE_ROOT ?? process.cwd(),
+    // agent 创建表单的默认基础目录（前端取 GET /api/config/server 的 workspaceRoot
+    // 拼 `workspaceRoot/<agent名>`）。显式覆盖走 WORKSPACE_ROOT（打包态由 CLI 从
+    // ~/.pi/server/config.env 注入）；默认跟 pluginDataDir / mcpConfigPath 同一推导。
+    workspaceRoot: env.WORKSPACE_ROOT ?? path.join(path.dirname(agentDir), 'server', 'workspace'),
     agentDir,
     pluginDataDir: env.PI_SERVER_PLUGIN_DATA_DIR ?? path.join(path.dirname(agentDir), 'server', 'plugin-data'),
     mcpConfigPath: env.PI_SERVER_MCP_CONFIG ?? path.join(path.dirname(agentDir), 'server', 'mcp.json'),

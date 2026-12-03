@@ -422,20 +422,24 @@ export function createConfigRouter(config: ServerConfig) {
   // ========== Server Defaults (pi-agent-server specific) ==========
 
   // GET /api/config/server
+  // 响应额外带运行时派生的 `workspaceRoot`（agent 创建表单的默认基础目录）：
+  // 它来自 env（WORKSPACE_ROOT / 默认 ~/.pi/server/workspace），不落 config.json，
+  // 所以 PUT 时会剔除，避免被写进配置文件变成第二份真相。
   router.get('/server', async (c) => {
     const configPath = serverConfigPath();
     const serverConfig = await readJson<ServerDefaultsConfig>(configPath);
-    return c.json(serverConfig ?? {});
+    return c.json({ ...(serverConfig ?? {}), workspaceRoot: config.workspaceRoot });
   });
 
   // PUT /api/config/server
   router.put('/server', async (c) => {
     const body = (await c.req.json()) as ServerDefaultsConfig;
+    const { workspaceRoot: _runtimeWorkspaceRoot, ...persistable } = body;
     const configPath = serverConfigPath();
 
     // Merge with existing config
     const existing = await readJson<ServerDefaultsConfig>(configPath) ?? {};
-    const merged = { ...existing, ...body };
+    const merged = { ...existing, ...persistable };
 
     await writeJson(configPath, merged);
     return c.json({ ok: true });

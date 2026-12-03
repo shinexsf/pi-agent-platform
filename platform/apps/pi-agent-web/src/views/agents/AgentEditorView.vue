@@ -20,6 +20,7 @@ import {
   BASE_AGENT_CONFIG,
   BUILTIN_TOOLS,
   BUILTIN_TOOL_NAMES,
+  NEW_AGENT_TOOL_NAMES,
   withMcpDependencies,
 } from '../../constants/builtin-tools';
 import { useConfigIssues } from '../../composables/useConfigIssues';
@@ -103,7 +104,9 @@ function baseFormConfig() {
   return {
     systemPrompt: '',
     appendSystemPrompt: '',
-    builtinTools: [...BASE_AGENT_CONFIG.builtinTools],
+    // 新建表单默认只勾最小可用集（read/write/edit/bash），名字填完即可保存；
+    // 编辑 / 查看模式会整份被加载的 agent 配置覆盖，不受这里影响。
+    builtinTools: [...NEW_AGENT_TOOL_NAMES],
     mcp: { ...BASE_AGENT_CONFIG.mcp },
     plugins: [...BASE_AGENT_CONFIG.plugins],
     extensions: [...BASE_AGENT_CONFIG.extensions],
@@ -119,6 +122,21 @@ const form = ref({
   workspacePath: '',
   config: baseFormConfig(),
 });
+
+// ---- 新建时的默认 workspacePath：`workspaceRoot/<agent名>` ----
+// workspaceRoot 由服务端给（GET /api/config/server，env WORKSPACE_ROOT / 默认
+// ~/.pi/server/workspace）。用户手动改过路径后（pathTouched）不再自动覆盖。
+const workspaceRoot = ref('');
+const pathTouched = ref(false);
+
+function autoWorkspacePath(): void {
+  if (!isCreate.value || pathTouched.value || !workspaceRoot.value) return;
+  const base = workspaceRoot.value.replace(/[\\/]+$/, '');
+  const name = form.value.name.trim();
+  form.value.workspacePath = name ? `${base}/${name}` : base;
+}
+
+watch(() => form.value.name, autoWorkspacePath);
 
 const issues = useConfigIssues();
 const issueIndex = computed(() =>
@@ -202,17 +220,41 @@ const platformSkillHints = computed(() => {
 onMounted(async () => {
   void loadMcpCatalog();
   try {
-    const [modelsRes, skillsRes, promptsRes, extensionsRes, agentRes] = await Promise.all([
+    const [modelsRes, skillsRes, promptsRes, extensionsRes, serverRes, settingsRes, agentRes] = await Promise.all([
       fetch('/api/models'),
       fetch('/api/config/skills'),
       fetch('/api/config/prompts'),
       fetch('/api/config/extensions'),
+      fetch('/api/config/server'),
+      fetch('/api/config/settings'),
       routeId.value ? fetch(`/api/agents/${routeId.value}`) : Promise.resolve(null),
     ]);
 
     if (modelsRes.ok) allModels.value = (await modelsRes.json()) as ModelOption[];
+    // 新建：默认选中「默认设置」页配的 defaultProvider/defaultModel（存在才选，
+    // 否则下拉会持有一个不在选项里的值、显示成空白）。
+    if (isCreate.value && settingsRes.ok) {
+      const sdkSettings = (await settingsRes.json()) as {
+        defaultProvider?: string;
+        defaultModel?: string;
+      };
+      const key =
+        sdkSettings.defaultProvider && sdkSettings.defaultModel
+          ? `${sdkSettings.defaultProvider}/${sdkSettings.defaultModel}`
+          : '';
+      if (key && allModels.value.some((m) => `${m.provider}/${m.modelId}` === key)) {
+        form.value.model = key;
+      }
+    }
     if (skillsRes.ok) availableSkills.value = (await skillsRes.json()) as NamedItem[];
     if (promptsRes.ok) availablePrompts.value = (await promptsRes.json()) as NamedItem[];
+    if (serverRes.ok) {
+      const serverCfg = (await serverRes.json()) as { workspaceRoot?: string };
+      if (typeof serverCfg.workspaceRoot === 'string' && serverCfg.workspaceRoot) {
+        workspaceRoot.value = serverCfg.workspaceRoot;
+        autoWorkspacePath();
+      }
+    }
     if (extensionsRes.ok) {
       availableExtensions.value = (await extensionsRes.json()) as typeof availableExtensions.value;
       // 新建表单默认启用当前所有可用插件（保存后即为显式清单）。
@@ -395,7 +437,14 @@ watch(mcpEnabled, (on) => {
 
             <label class="field field-span-2">
               <span class="field-label">Workspace path *</span>
-              <input v-model="form.workspacePath" class="control mono" :disabled="isView" autocomplete="off" />
+              <input
+                v-model="form.workspacePath"
+                class="control mono"
+                :disabled="isView"
+                autocomplete="off"
+                :placeholder="workspaceRoot ? `${workspaceRoot}/<agent名>` : ''"
+                @input="pathTouched = true"
+              />
             </label>
           </div>
         </div>

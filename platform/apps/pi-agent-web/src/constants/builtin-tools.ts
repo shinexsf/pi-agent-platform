@@ -60,6 +60,13 @@ export const BUILTIN_TOOL_NAMES: readonly string[] = BUILTIN_TOOLS.map((tool) =>
 export const BASE_TOOL_NAMES: readonly string[] = ['read', 'write', 'edit', 'bash', 'grep', 'find', 'ls'];
 
 /**
+ * 新建 agent 表单的默认勾选：最小可用集（读 / 写 / 改 / 命令），让新 agent
+ * 基本只填个名字就能建。与 BASE_TOOL_NAMES 分开——后者还被配置模板页、
+ * 会话详情页的回退初值用，语义不同（那两处是「未设置时的完整基线」）。
+ */
+export const NEW_AGENT_TOOL_NAMES: readonly string[] = ['read', 'write', 'edit', 'bash'];
+
+/**
  * 新建 agent 的初始配置（change: explicit-agent-config）。
  *
  * 平台不再有"全局默认层"：这份值只是"新表单的初始勾选"，保存后即成为该 agent 的显式清单。
