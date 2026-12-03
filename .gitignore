@@ -39,6 +39,9 @@ node_modules/
 # 临时屏蔽：android-app 为开发中目录，待正式版设计定稿后随首次提交入库
 /android-app/
 
+# Electron 桌面壳（开发中，产物全部留在本目录内）
+/desktop-app/
+
 # Misc
 /tmp/
 /nul
