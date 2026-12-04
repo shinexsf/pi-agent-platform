@@ -39,7 +39,9 @@ export interface ServerConfig {
   mcpConfigPath: string;
   /**
    * 插件安装根 `~/.pi/server/plugins`（change: plugin-mechanism）。
-   * `registry.json` 在其中；安装只能走 `pi-server plugin add`（无 HTTP 端点）。
+   * `registry.json` 与 `local-plugins/<包名>` 都在其中；安装只能走 CLI
+   * （`plugin install <pkg>` 从 registry / `plugin add <dir>` 本地目录），本进程不开 HTTP 安装端点。
+   * `PI_SERVER_PLUGINS_DIR` 可覆盖（dev 与正式实例靠它隔离）。
    */
   pluginsDir: string;
   /**

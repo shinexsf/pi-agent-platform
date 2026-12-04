@@ -14,6 +14,7 @@ import {
   pluginAddCommand,
   pluginDisableCommand,
   pluginEnableCommand,
+  pluginInstallCommand,
   pluginListCommand,
   pluginRemoveCommand,
   pluginReloadCommand,
@@ -83,12 +84,33 @@ program
 
 const plugin = program
   .command('plugin')
-  .description('install and manage platform plugins (local directory only, no page install)')
+  .description('install plugins from a registry or a local directory, and manage them (no HTTP install)')
   ;
 
 plugin
+  .command('install <spec>')
+  .description('install/upgrade a plugin from the registry into <pluginsDir>/local-plugins (id = package name)')
+  .option('-r, --registry <url>', 'registry base url (defaults to your ~/.npmrc <scope>:registry)')
+  .option('-p, --port <port>', 'server port for reload + visibility check (defaults to the pidfile port)')
+  .option('--no-reload', 'do not ask the running server to reload after installing')
+  .option('--keep-tarball', 'keep the downloaded tarball (path is printed)')
+  .action(
+    async (
+      spec: string,
+      opts: { registry?: string; port?: string; reload?: boolean; keepTarball?: boolean },
+    ) => {
+      await pluginInstallCommand(spec, {
+        registry: opts.registry,
+        port: opts.port ? Number(opts.port) : undefined,
+        noReload: opts.reload === false,
+        keepTarball: !!opts.keepTarball,
+      });
+    },
+  );
+
+plugin
   .command('add <dir>')
-  .description('install a plugin from a local package directory and register it')
+  .description('register an already-local plugin package directory (作者调试 / 离线 tgz 用这条)')
   .action(async (dir: string) => {
     await pluginAddCommand(dir);
   });
@@ -133,8 +155,9 @@ plugin
   .command('remove <id>')
   .description('unregister a plugin (keeps files unless --purge)')
   .option('--purge', 'also delete the install directory')
-  .action(async (id: string, opts: { purge?: boolean }) => {
-    await pluginRemoveCommand(id, { purge: !!opts.purge });
+  .option('--force', 'allow --purge to delete a directory registered outside pluginsDir')
+  .action(async (id: string, opts: { purge?: boolean; force?: boolean }) => {
+    await pluginRemoveCommand(id, { purge: !!opts.purge, force: !!opts.force });
   });
 
 program.parseAsync(process.argv).catch((err) => {

@@ -31,8 +31,39 @@ After install, `pi-server`, `pi-server.cmd`, and `pi-server.ps1` are on your PAT
 | `pi-server stop` | Gracefully terminate the server (SIGTERM → SIGKILL on POSIX, `taskkill /F` on Windows). |
 | `pi-server status` | Print `running/not running` plus pid, port, uptime, and health probe. |
 | `pi-server logs [-f]` | Print the server log. `-f` follows new lines (Ctrl+C to stop). |
+| `pi-server plugin install <pkg[@ver]>` | Install/upgrade a plugin **from a registry**; see [Plugins](#plugins). |
+| `pi-server plugin list` | List bundled + installed plugins with status and facets. |
+| `pi-server plugin reload [-p <port>]` | Ask the running server to reload its plugin runtime (no restart). |
 
 All commands write diagnostics to **stderr** (prefixed `[pi-server]`), and command results to **stdout**.
+
+## Plugins
+
+Plugins come from two places, and neither needs a browser/HTTP endpoint:
+
+| Kind | Where | How it gets installed |
+|---|---|---|
+| **bundled** | `<install>/dist/server/plugins/` | ships inside the tgz; **directory presence = active**; not in the registry |
+| **registry / local** | `<pluginsDir>/local-plugins/<包名>/` | `pi-server plugin install <pkg>` (registry) or `pi-server plugin add <dir>` (already unpacked) |
+
+```bash
+pi-server plugin install @shinexsf/plugin-issues          # latest
+pi-server plugin install @shinexsf/plugin-issues@0.1.1   # pinned = the rollback path
+pi-server plugin install @scope/name --no-reload -p 9102 # 不给端口时从本用户 config.env 取
+pi-server plugin list
+pi-server plugin remove @shinexsf/plugin-issues --purge
+```
+
+Rules that matter:
+
+- **`pluginsDir` 按执行用户解析**：`$PI_SERVER_PLUGINS_DIR ?? <homedir>/.pi/server/plugins`。
+  所以「**谁跑 server，就用谁跑 install**」——server 属主是别人时用 `sudo -u <属主> pi-server plugin install …`。
+  装完命令会核对运行中实例是否真的读到了它（读的是别的目录 → 直接告警）。
+- registry 地址来自你的 `~/.npmrc` 的 `@scope:registry=`，或用 `--registry` 覆盖；token 同样走 `~/.npmrc`。
+- 插件自己的 `dependencies` 装进它自己的 `node_modules`；`peerDependencies`（pi 原生插件）**不装副本**，只建 junction 指向 `~/.pi/agent/npm/node_modules`。
+- 重复执行 `install` = **升级**：`config.json` / `state/` / `installed.json` 原样保留（渠道凭据就住在里面）。
+- 装好 ≠ 会话里能用：还要把插件 id 写进 agent 的 `config.plugins`（空数组 = 一个都不启用）。
+- 生效边界：server facet 立即（install 会自动 `reload`）；worker / pi 扩展 facet 等下次 spawn；浏览器刷新即可。
 
 ## Data directory
 
