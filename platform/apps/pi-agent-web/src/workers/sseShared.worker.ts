@@ -25,6 +25,12 @@ const SESSION_EVENTS = [
   'session_disposed',
   'message_update',
   'message_end',
+  // 工具执行即时事件（projected from pi tool_execution_*）：卡片状态/结果/耗时
+  'tool_call',
+  'tool_progress',
+  'tool_result',
+  'compaction_start',
+  'compaction_end',
   'agent_end',
   'queue_update',
   // pi 自动重试进度（provider 调用失败后被重试）：不带 messageId，载荷见
@@ -100,8 +106,20 @@ function openSession(sessionId: string): SessionEntry {
   return entry
 }
 
-/** 幂等：同一 port 重复 subscribe 会先摘掉旧订阅再挂新的（刷新 lastSeen）。 */
+/** 幂等：同一 port 重复 subscribe 会刷新 lastSeen，且不打断已有流。 */
 function subscribe(port: MessagePort, sessionId: string): void {
+  // 同一 port 对同一会话的重复 subscribe（visibilitychange 的 resubscribe）是
+  // no-op：以前先 unsubscribe 再 subscribe 会把唯一 port 的 EventSource 关掉重建，
+  // 造成真实断流、丢事件 + 触发客户端重放历史（重复节点/气泡的来源）。
+  const prevSession = portSession.get(port)
+  if (prevSession === sessionId) {
+    const existing = sessions.get(sessionId)
+    if (existing) {
+      existing.ports.set(port, Date.now())
+      if (existing.es.readyState === EventSource.OPEN) post(port, { type: 'open', attach: true })
+      return
+    }
+  }
   unsubscribe(port)
   const entry = sessions.get(sessionId) ?? openSession(sessionId)
   entry.ports.set(port, Date.now())

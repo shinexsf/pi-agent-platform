@@ -12,8 +12,10 @@
  *   - Accepting the dep cost is simpler than spawning temp discovery workers
  */
 
+import path from 'node:path';
 import { ModelRegistry, ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { childLogger } from '@pi-agent-platform/core';
+import { config } from './config.js';
 
 const logger = childLogger('model-registry');
 
@@ -38,7 +40,12 @@ export async function initModelRegistry(): Promise<ModelRegistry> {
   if (initFailed) {
     throw new Error('ModelRegistry previously failed to initialize');
   }
-  const runtime = await ModelRuntime.create({});
+  // 显式传 agentDir 下的两个文件：ModelRuntime.create({}) 默认读 pi 自己的
+  // getAgentDir()（PI_CODING_AGENT_DIR），会忽略本平台的 PI_AGENT_DIR。
+  const runtime = await ModelRuntime.create({
+    authPath: path.join(config.agentDir, 'auth.json'),
+    modelsPath: path.join(config.agentDir, 'models.json'),
+  });
   const registry = new ModelRegistry(runtime);
   cachedRuntime = runtime;
   cachedRegistry = registry;
@@ -75,6 +82,25 @@ export async function listAvailableModels(): Promise<ModelInfo[]> {
     logger.error({ err }, 'listAvailableModels failed');
     return [];
   }
+}
+
+/**
+ * 重新加载 models.json / auth.json（配置页 PUT /api/config/models 后调用）。
+ *
+ * 缓存了 registry/runtime/models 快照，不刷新的话新加的 provider / 模型要等
+ * 服务重启才会出现在 /api/models 里。
+ */
+export async function refreshModelRegistry(): Promise<void> {
+  cachedModels = null;
+  initFailed = false;
+  if (!cachedRegistry) return; // 尚未初始化：下次访问会直接读盘
+  try {
+    await cachedRegistry.refresh({ allowNetwork: false });
+  } catch (err) {
+    logger.warn({ err }, 'model runtime refresh failed; dropping cached runtime');
+    resetModelRegistry();
+  }
+  cachedModels = null;
 }
 
 /**

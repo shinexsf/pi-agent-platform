@@ -24,7 +24,7 @@ import {
   type NormalizedBuildSystemPromptOptions,
 } from '@earendil-works/pi-coding-agent';
 import type { ThinkingLevel } from '@earendil-works/pi-ai';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { RuntimeConfig, AgentConfig } from '@pi-agent-platform/shared-types';
@@ -309,7 +309,11 @@ export async function createSession(
       : undefined;
 
   // Create a ModelRuntime for setModel / listAvailableModels (D11, D3).
-  const runtime = await ModelRuntime.create({});
+  // Pass the explicit agentDir paths: ModelRuntime.create({}) falls back to pi's
+  // own getAgentDir() (PI_CODING_AGENT_DIR), ignoring this platform's PI_AGENT_DIR.
+  const authPath = join(agentDir, 'auth.json');
+  const modelsPath = join(agentDir, 'models.json');
+  const runtime = await ModelRuntime.create({ authPath, modelsPath });
 
   // Build a ResourceLoader that honors agent-supplied systemPrompt / appendSystemPrompt.
   // pi SDK's `CreateAgentSessionOptions` has NO `systemPrompt` field — system prompt
@@ -792,6 +796,8 @@ export async function createSession(
     },
     runtime,
     takeoverState,
+    authPath,
+    modelsPath,
   );
   const piPath = realSession.sessionManager.getSessionFile();
   if (!piPath) {
@@ -901,15 +907,59 @@ function stripFrontmatter(raw: string): string {
   return m ? raw.slice(m[0].length).trim() : raw.trim();
 }
 
+/** mtime+size stamp of a config file; 'missing' when absent. */
+function fileStamp(filePath: string): string {
+  try {
+    const st = statSync(filePath);
+    return `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return 'missing';
+  }
+}
+
 /** Thin wrapper around the real pi SDK AgentSession. */
 export class PiSessionAdapter {
+  /** Snapshot of models.json/auth.json last consumed by the runtimes. */
+  private modelFilesStamp: string;
+
   constructor(
     private readonly real: AgentSessionLike,
     private readonly unsubscribe: () => void,
     private readonly modelRuntime: ModelRuntime,
     /** Shared with the takeover inline extension (seed at creation + refreshed per turn). */
     private readonly takeover: SystemPromptTakeoverState,
-  ) {}
+    private readonly authPath: string = '',
+    private readonly modelsPath: string = '',
+  ) {
+    this.modelFilesStamp = this.currentStamp();
+  }
+
+  private currentStamp(): string {
+    return `${fileStamp(this.modelsPath)}|${fileStamp(this.authPath)}`;
+  }
+
+  /**
+   * 模型配置保存后（models.json / auth.json 变盘），会话仍持有 spawn 时的
+   * ModelRuntime 快照（本适配层一份 + AgentSession 内部一份）。不刷新的话
+   * 新加的 provider / 模型在本会话里看不到、也切不过去，必须重启 session。
+   */
+  private async refreshModelsIfChanged(): Promise<void> {
+    if (!this.modelsPath) return;
+    const stamp = this.currentStamp();
+    if (stamp === this.modelFilesStamp) return;
+    this.modelFilesStamp = stamp;
+    try {
+      await this.modelRuntime.refresh({ allowNetwork: false });
+      const sessionRuntime = (this.real as unknown as {
+        modelRuntime?: { refresh?: (options?: { allowNetwork?: boolean }) => Promise<unknown> };
+      }).modelRuntime;
+      if (sessionRuntime && sessionRuntime !== this.modelRuntime && typeof sessionRuntime.refresh === 'function') {
+        await sessionRuntime.refresh({ allowNetwork: false });
+      }
+    } catch (err) {
+      logger.warn({ err }, 'worker model runtime refresh failed');
+    }
+  }
 
   async prompt(
     message: string,
@@ -928,6 +978,7 @@ export class PiSessionAdapter {
   }
 
   async setModel(provider: string, modelId: string): Promise<void> {
+    await this.refreshModelsIfChanged();
     const registry = new ModelRegistry(this.modelRuntime);
     const model = registry.find(provider, modelId);
     if (!model) {
@@ -1096,6 +1147,7 @@ export class PiSessionAdapter {
     reasoning?: boolean;
     thinkingLevelMap?: Record<string, string | null>;
   }>> {
+    await this.refreshModelsIfChanged();
     const registry = new ModelRegistry(this.modelRuntime);
     const models = registry.getAvailable();
     return models.map((m) => ({

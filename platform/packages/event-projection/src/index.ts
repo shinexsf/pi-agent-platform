@@ -242,6 +242,10 @@ export function createSessionProjector(): SessionProjector {
         case 'message_start':
         case 'message_update':
         case 'message_end': {
+          // pi 内部消息（工具集变更的 system 补丁等）不进聊天流：它们没有可渲染
+          // 内容，混进来会变成空 assistant 气泡，还会把「最后一条消息」判断弄脏。
+          const rawRole = (raw.message as { role?: unknown } | undefined)?.role;
+          if (rawRole === 'system' || rawRole === 'custom') return null;
           if (name === 'message_start') {
             currentMessageId = `msg-${++messageCounter}`;
             messageStartedAt = Date.now();
@@ -250,7 +254,10 @@ export function createSessionProjector(): SessionProjector {
           const delta = fromMessage(raw, messageId, raw.parentId);
           const isEnd = name === 'message_end';
           if (isEnd) {
-            if (messageStartedAt !== null) {
+            // durationMs 只属于 assistant 消息的墙钟时长（toolResult 的时长在
+            // tool_result 事件的 durationMs 里）。给 toolResult 消息也盖一个
+            // 几十毫秒的 message 时长，会盖掉工具真实耗时。
+            if (delta.role === 'assistant' && messageStartedAt !== null) {
               delta.durationMs = Math.max(0, Date.now() - messageStartedAt);
             }
             currentMessageId = null;

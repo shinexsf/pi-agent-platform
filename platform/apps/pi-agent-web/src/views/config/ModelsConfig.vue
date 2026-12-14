@@ -51,9 +51,6 @@ const showApiKeys = ref<Record<string, boolean>>({});
 // Config mode
 const configMode = ref<'builtin' | 'custom'>('builtin');
 
-// Builtin mode
-const selectedBuiltinProvider = ref('');
-const builtinApiKey = ref('');
 
 // Available API types for dropdown
 const apiTypes = [
@@ -94,24 +91,26 @@ async function loadData() {
 
 // ===== Builtin Provider Mode =====
 
-async function saveBuiltinProvider() {
-  if (!selectedBuiltinProvider.value || !builtinApiKey.value) {
-    toast('请选择 Provider 并填写 API Key', 'error');
-    return;
-  }
+/** 内置供应商卡片的 key 输入（卡片堆叠显示所有 provider，保存时整体写 auth）。 */
+function onBuiltinKeyInput(providerId: string, value: string) {
+  const auth = { ...data.value.auth };
+  if (value) auth[providerId] = { type: 'api_key', key: value };
+  else delete auth[providerId];
+  data.value = { ...data.value, auth };
+}
 
+async function saveBuiltinProvider() {
   saving.value = true;
   try {
-    await fetch('/api/config/models', {
+    const res = await fetch('/api/config/models', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        builtinProvider: {
-          name: selectedBuiltinProvider.value,
-          apiKey: builtinApiKey.value,
-        },
-      }),
+      body: JSON.stringify({ auth: data.value.auth }),
     });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      throw new Error(detail.trim() || `HTTP ${res.status}`);
+    }
     toast('保存成功', 'success');
     await loadData();
   } catch (err) {
@@ -271,7 +270,7 @@ function toggleApiKeyVisibility(key: string) {
                 :value="getBuiltinApiKey(provider.id)"
                 placeholder="API Key"
                 class="form-input"
-                @change="(e: Event) => { const t = e.target as HTMLInputElement; data.auth[provider.id] = { type: 'api_key', key: t.value } }"
+                @input="(e: Event) => onBuiltinKeyInput(provider.id, (e.target as HTMLInputElement).value)"
               />
               <button class="btn-icon" @click="toggleApiKeyVisibility(provider.id)">
                 {{ showApiKeys[provider.id] ? '👁️' : '👁️‍🗨️' }}

@@ -17,7 +17,7 @@ import { execSync, spawn } from 'node:child_process';
 import type { ServerConfig } from '../config.js';
 import { getPluginSnapshot, uploadSingleExtension, extractExtensionNames, readSettings } from '@pi-agent-platform/core';
 import { pluginActionSnapshot } from '../host-api-impl.js';
-import { initModelRegistry, getInitializedRuntime } from '../model-registry.js';
+import { initModelRegistry, getInitializedRuntime, refreshModelRegistry } from '../model-registry.js';
 import { childLogger } from '@pi-agent-platform/core';
 import {
   McpCatalogError,
@@ -355,6 +355,7 @@ export function createConfigRouter(config: ServerConfig) {
         key: body.builtinProvider.apiKey,
       };
       await writeJson(authPath, auth);
+      await refreshModelRegistry();
       return c.json({ ok: true });
     }
 
@@ -369,6 +370,8 @@ export function createConfigRouter(config: ServerConfig) {
       await writeJson(authPath, body.auth);
     }
 
+    // 写盘后必须刷新内存里的模型缓存，否则新 provider/模型要重启 server 才可见。
+    await refreshModelRegistry();
     return c.json({ ok: true });
   });
 

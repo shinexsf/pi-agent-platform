@@ -130,6 +130,69 @@ export function useSSE(options: UseSSEOptions) {
 
   let eventSource: SseTransport | null = null
 
+  // ── Live delta vs. history-load reconciliation ──
+  // 实时流 id (`msg-N`) 与历史 id (pi entry id) 是两套空间：loadHistory 落地时
+  // 把实时消息逐条与历史匹配（匹配上→id 别名 + 丢实时副本；匹配不上→保留）；
+  // 历史刚加载后的迟到实时帧也走尾部匹配别名，避免同一条消息两个气泡。
+  const liveIdAlias = new Map<string, string>()
+  const claimedHistoryIds = new Set<string>()
+  let lastHistoryLoadAt = 0
+  let liveDeltaSeq = 0
+
+  function resolveMessageById(messageId: string): MessageDTO | undefined {
+    const direct = messages.value.find((m) => m.id === messageId)
+    if (direct) return direct
+    const alias = liveIdAlias.get(messageId)
+    return alias ? messages.value.find((m) => m.id === alias) : undefined
+  }
+
+  function toolCallIdSignature(m: { toolCalls?: Array<{ id: string }> }): string {
+    return (m.toolCalls ?? []).map((t) => t.id).sort().join(',')
+  }
+
+  /** 实时消息（临时 id）与历史消息（entry id）是否指向同一条消息。 */
+  function isSameMessage(a: MessageDTO, b: MessageDTO): boolean {
+    if (a.role !== b.role) return false
+    if (a.role === 'user') return (a.content ?? '') === (b.content ?? '')
+    if (a.role === 'assistant') {
+      const aIds = toolCallIdSignature(a)
+      const bIds = toolCallIdSignature(b)
+      if (aIds || bIds) return aIds === bIds
+      const ac = a.content ?? ''
+      const bc = b.content ?? ''
+      if (ac === bc) return ac.length > 0 || (a.errorMessage ?? '') === (b.errorMessage ?? '')
+      if (ac && bc && (ac.startsWith(bc) || bc.startsWith(ac))) return true
+      return false
+    }
+    return false
+  }
+
+  /** 历史刚加载后的迟到实时帧：匹配历史尾部已有消息则建别名合并。 */
+  function tryAliasToRecentHistory(delta: MessageDeltaDTO): MessageDTO | null {
+    if (Date.now() - lastHistoryLoadAt > 5000) return null
+    if (delta.role === 'user' && !(delta.content ?? '')) return null
+    const candidate: MessageDTO = {
+      id: delta.messageId,
+      role: delta.role,
+      content: delta.content ?? '',
+      toolCalls: delta.toolCalls,
+      errorMessage: delta.errorMessage,
+      stopReason: delta.stopReason,
+      timestamp: 0,
+    }
+    const tail = messages.value.slice(-6)
+    for (let i = tail.length - 1; i >= 0; i--) {
+      const m = tail[i]!
+      if (m.role !== delta.role) continue
+      if (claimedHistoryIds.has(m.id)) continue
+      if (!isSameMessage(m, candidate)) continue
+      liveIdAlias.set(delta.messageId, m.id)
+      claimedHistoryIds.add(m.id)
+      return m
+    }
+    return null
+  }
+
   // ── Message delta handling ──
 
   function applyDelta(delta: MessageDeltaDTO) {
@@ -137,7 +200,17 @@ export function useSSE(options: UseSSEOptions) {
       mergeToolResultToAssistant(delta)
       return
     }
-    const existing = messages.value.find((m) => m.id === delta.messageId)
+    let messageId = delta.messageId
+    const alias = liveIdAlias.get(messageId)
+    if (alias) messageId = alias
+    let existing = messages.value.find((m) => m.id === messageId)
+    if (!existing) {
+      const aliasTarget = tryAliasToRecentHistory(delta)
+      if (aliasTarget) {
+        messageId = aliasTarget.id
+        existing = aliasTarget
+      }
+    }
     if (existing) {
       if (delta.content !== undefined) existing.content = delta.content
       if (delta.thinking !== undefined) existing.thinking = delta.thinking
@@ -148,6 +221,7 @@ export function useSSE(options: UseSSEOptions) {
       if (delta.errorMessage) existing.errorMessage = delta.errorMessage
       if (delta.toolCallId) existing.toolCallId = delta.toolCallId
       if (delta.toolName) existing.toolName = delta.toolName
+      ;(existing as any).__liveTouched = ++liveDeltaSeq
     } else {
       const msg: MessageDTO = {
         id: delta.messageId,
@@ -164,7 +238,24 @@ export function useSSE(options: UseSSEOptions) {
         errorMessage: delta.errorMessage,
         timestamp: Date.now(),
       }
+      ;(msg as any).__liveTouched = ++liveDeltaSeq
       messages.value.push(msg)
+    }
+  }
+
+  /** Merge a tool result into its card by toolCallId (immediate `tool_result` event). */
+  function applyToolResultToCall(
+    toolCallId: string,
+    patch: { result?: string; isError?: boolean; durationMs?: number },
+  ) {
+    if (!toolCallId) return
+    for (const msg of messages.value) {
+      const tc = msg.toolCalls?.find((t) => t.id === toolCallId)
+      if (!tc) continue
+      if (typeof patch.result === 'string') tc.result = patch.result
+      if (typeof patch.isError === 'boolean') tc.isError = patch.isError
+      if (typeof patch.durationMs === 'number') tc.durationMs = patch.durationMs
+      return
     }
   }
 
@@ -174,7 +265,8 @@ export function useSSE(options: UseSSEOptions) {
       if (msg.toolCalls) {
         const tc = msg.toolCalls.find((t) => t.id === delta.toolCallId)
         if (tc) {
-          tc.result = delta.content ?? tc.result
+          if (delta.content !== undefined) tc.result = delta.content
+          else if (tc.result === undefined) tc.result = ''
           // pi SDK's ToolResultMessage has `isError: boolean` as a top-level
           // field on the message. Worker forwards it on the MessageDeltaDTO
           // (not via stopReason, which is assistant-only). Fall back to the
@@ -185,6 +277,10 @@ export function useSSE(options: UseSSEOptions) {
           } else if (delta.toolCalls?.[0] && typeof delta.toolCalls[0].isError === 'boolean') {
             tc.isError = delta.toolCalls[0].isError
           }
+          // 不要拿 delta.durationMs 盖 tc.durationMs（那是 toolResult 消息墙钟，
+          // 不是工具执行耗时）；工具耗时只认 toolCalls[].durationMs。
+          const incoming = delta.toolCalls?.find((t) => t.id === delta.toolCallId)
+          if (incoming && typeof incoming.durationMs === 'number') tc.durationMs = incoming.durationMs
           return
         }
       }
@@ -248,11 +344,11 @@ export function useSSE(options: UseSSEOptions) {
   // MessageItem for thinking + toolResult. History reload doesn't set this
   // field → defaults to undefined/false → old messages stay collapsed (good).
   function markMessageStreaming(messageId: string) {
-    const m = messages.value.find((x) => x.id === messageId)
+    const m = resolveMessageById(messageId)
     if (m) (m as any).__isStreaming = true
   }
   function markMessageEnded(messageId: string) {
-    const m = messages.value.find((x) => x.id === messageId)
+    const m = resolveMessageById(messageId)
     if (m) (m as any).__isStreaming = false
   }
 
@@ -382,13 +478,47 @@ export function useSSE(options: UseSSEOptions) {
         markMessageEnded(delta.messageId)
         // Fetch attachments for user messages with <file attId> tags
         if (delta.role === 'user' && delta.content) {
-          const msg = messages.value.find(m => m.id === delta.messageId)
-          if (msg && !msg.images?.length && !fileAttachmentsByMsg.value.has(delta.messageId)) {
+          const msg = resolveMessageById(delta.messageId)
+          if (msg && !msg.images?.length && !fileAttachmentsByMsg.value.has(msg.id)) {
             fetchUserMessageAttachments(msg)
           }
         }
       } catch (err) {
         console.error('[SSE] failed to parse message_end:', err)
+      }
+    })
+
+    // 工具执行即时事件：卡片完成/失败/耗时立即落地，不等 toolResult 消息
+    // （pi 的并行工具批次会把结果消息攒到最慢的那个工具结束才发）。
+    eventSource.addEventListener('tool_result', (e) => {
+      try {
+        const delta = JSON.parse((e as MessageEvent).data) as MessageDeltaDTO
+        const incoming = delta.toolCalls?.[0]
+        if (!incoming?.id) return
+        applyToolResultToCall(incoming.id, {
+          result: typeof incoming.result === 'string' ? incoming.result : '',
+          isError: typeof incoming.isError === 'boolean' ? incoming.isError : undefined,
+          durationMs: typeof incoming.durationMs === 'number' ? incoming.durationMs : undefined,
+        })
+      } catch (err) {
+        console.error('[SSE] failed to parse tool_result:', err)
+      }
+    })
+
+    eventSource.addEventListener('tool_call', (e) => {
+      try {
+        const delta = JSON.parse((e as MessageEvent).data) as MessageDeltaDTO
+        const incoming = delta.toolCalls?.[0]
+        if (!incoming?.id) return
+        for (const msg of messages.value) {
+          const tc = msg.toolCalls?.find((t) => t.id === incoming.id)
+          if (!tc) continue
+          if (incoming.name) tc.name = incoming.name
+          if (incoming.args && Object.keys(incoming.args).length > 0) tc.args = incoming.args
+          return
+        }
+      } catch (err) {
+        console.error('[SSE] failed to parse tool_call:', err)
       }
     })
 
@@ -550,6 +680,7 @@ export function useSSE(options: UseSSEOptions) {
    */
   async function loadHistory() {
     try {
+      const startSeq = liveDeltaSeq
       const res = await fetch(`/api/sessions/${options.sessionId}/messages?limit=${HISTORY_PAGE_SIZE}`)
       if (!res.ok) return
       const data = (await res.json()) as MessagesPage
@@ -564,7 +695,37 @@ export function useSSE(options: UseSSEOptions) {
       // standalone toolResult message renders as an empty assistant row.
       // Webui displays toolResult as its own card and consumes the raw
       // stream, so server keeps the original entries.
-      messages.value = markSupersededErrors(mergeToolResultsIntoCalls(data.messages))
+      const history = markSupersededErrors(mergeToolResultsIntoCalls(data.messages))
+      // 与在途实时消息对账：能匹配到历史同一条 → 建别名、丢实时副本；
+      // 匹配不上（正在流式/尚未落盘）→ 保留在尾部。
+      const prior = messages.value
+      const used = new Set<number>()
+      const merged = [...history]
+      for (const lm of prior) {
+        let matchIdx = -1
+        for (let i = history.length - 1; i >= 0; i--) {
+          if (used.has(i)) continue
+          if (isSameMessage(history[i]!, lm)) {
+            matchIdx = i
+            break
+          }
+        }
+        if (matchIdx >= 0) {
+          used.add(matchIdx)
+          const hm = history[matchIdx]!
+          if (lm.id !== hm.id) {
+            liveIdAlias.set(lm.id, hm.id)
+            claimedHistoryIds.add(hm.id)
+          }
+          continue
+        }
+        const touched = (lm as any).__liveTouched as number | undefined
+        if (lm.id.startsWith('msg-') && (history.length === 0 || (touched ?? 0) > startSeq)) {
+          merged.push(lm)
+        }
+      }
+      messages.value = merged
+      lastHistoryLoadAt = Date.now()
       for (const msg of messages.value) {
         if (msg.role === 'user' && msg.content?.includes('<file ') && !msg.images?.length && !fileAttachmentsByMsg.value.has(msg.id)) {
           fetchUserMessageAttachments(msg)
@@ -751,13 +912,18 @@ export function useSSE(options: UseSSEOptions) {
     // Echo is client-only (never sent to the model), so server history replay
     // won't include it. Acceptable trade-off for now; revisit if reload hygiene
     // becomes a complaint.
-    const echoId = `cmd-echo-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-    messages.value.push({
-      id: echoId,
-      role: 'user',
-      content: args ? `/${name} ${args}` : `/${name}`,
-      timestamp: Date.now(),
-    })
+    // skill / prompt template 由 worker sendUserMessage → pi 会 emit 真实 user 消息，
+    // 本地再 echo 会变成两个用户气泡。
+    const cmdSource = contextCache.value?.commands?.find((c) => c.name === name)?.source
+    if (cmdSource !== 'skill' && cmdSource !== 'prompt') {
+      const echoId = `cmd-echo-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+      messages.value.push({
+        id: echoId,
+        role: 'user',
+        content: args ? `/${name} ${args}` : `/${name}`,
+        timestamp: Date.now(),
+      })
+    }
 
     try {
       const res = await fetch(`/api/sessions/${options.sessionId}/command`, {

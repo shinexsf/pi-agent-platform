@@ -25,6 +25,12 @@ const SESSION_EVENTS = [
   'session_disposed',
   'message_update',
   'message_end',
+  // 工具执行即时事件（projected from pi tool_execution_*）：卡片状态/结果/耗时
+  'tool_call',
+  'tool_progress',
+  'tool_result',
+  'compaction_start',
+  'compaction_end',
   'agent_end',
   'queue_update',
   // pi 自动重试进度（provider 调用失败后被重试）：不带 messageId，载荷见
@@ -35,6 +41,8 @@ const SESSION_EVENTS = [
   // 注意：**新增具名 SSE 事件时必须同步加到这里**，否则共享连接模式下会被静默丢弃
   // （直连 EventSource 没有这个白名单，两边行为会不一致）。
   'plugin',
+  // 分支变化（宿主合成）：客户端据此重载历史。
+  'session_branch',
 ] as const
 
 /** 静默超过这个时间的 port 视为已被浏览器回收（标签页崩溃 / 冻结后不再唤醒）。 */
@@ -98,8 +106,17 @@ function openSession(sessionId: string): SessionEntry {
   return entry
 }
 
-/** 幂等：同一 port 重复 subscribe 会先摘掉旧订阅再挂新的（刷新 lastSeen）。 */
+/** 幂等：同一 port 重复 subscribe 会刷新 lastSeen，且不打断已有流。 */
 function subscribe(port: MessagePort, sessionId: string): void {
+  const prevSession = portSession.get(port)
+  if (prevSession === sessionId) {
+    const existing = sessions.get(sessionId)
+    if (existing) {
+      existing.ports.set(port, Date.now())
+      if (existing.es.readyState === EventSource.OPEN) post(port, { type: 'open', attach: true })
+      return
+    }
+  }
   unsubscribe(port)
   const entry = sessions.get(sessionId) ?? openSession(sessionId)
   entry.ports.set(port, Date.now())

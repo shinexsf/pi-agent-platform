@@ -366,10 +366,10 @@ export function createSessionsRouter(
           if (entry.type !== 'message' || !entry.message) continue;
 
           const msg = entry.message;
-          const role: 'user' | 'assistant' | 'toolResult' =
-            msg.role === 'user' || msg.role === 'assistant' || msg.role === 'toolResult'
-              ? msg.role
-              : 'assistant';
+          // pi 内部消息（工具集补丁 system 等）不进历史：它们没有可渲染内容，
+          // 当成 assistant 会变成空气泡。
+          if (msg.role !== 'user' && msg.role !== 'assistant' && msg.role !== 'toolResult') continue;
+          const role: 'user' | 'assistant' | 'toolResult' = msg.role;
 
           let content = '';
           let thinking: string | undefined;
