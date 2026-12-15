@@ -660,7 +660,6 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
-  margin: 8px 0 0;
   transition: border-color 0.12s, box-shadow 0.12s;
 }
 .input-wrapper:hover {

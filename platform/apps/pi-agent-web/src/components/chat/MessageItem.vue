@@ -13,6 +13,8 @@ const props = defineProps<{
   fileAttachments?: Array<{ attId: string; name: string; type: string }>
   /** 流式中 / 正在回退时禁用「回到这里」（pi 在跑一轮时拒绝导航）。 */
   rewindDisabled?: boolean
+  /** true = 只渲染 assistant 正文（thinking/tool 卡片已由 ProcessGroup 接管）。 */
+  contentOnly?: boolean
 }>()
 const emit = defineEmits<{
   retry: [userMessageText: string, agentId: string]
@@ -118,8 +120,9 @@ const thinkingPinned = ref(false)
  * Resolution happens once per render pass; each entry carries the label the
  * registry derived so the template does not call it repeatedly.
  */
-const toolBlocks = computed(() =>
-  (props.message.toolCalls ?? []).map((tc) => {
+const toolBlocks = computed(() => {
+  if (props.contentOnly) return []
+  return (props.message.toolCalls ?? []).map((tc) => {
     const rule = ruleFor(tc.name)
     return {
       tc,
@@ -127,10 +130,14 @@ const toolBlocks = computed(() =>
       // `replace` 模式整卡交给插件；`regions` 模式由 ToolCard 内部挂载
       replaceRule: rule && rule.mode === 'replace' ? rule : undefined,
     }
-  }),
-)
+  })
+})
 
-const showThinkingExpanded = computed(() => thinkingExpanded.value || isStreaming.value)
+// 流式时默认展开；手动点过之后以用户选择为准（即使 __isStreaming 短暂/异常残留，
+// 点击仍然有效，不会“没反应”）。
+const showThinkingExpanded = computed(
+  () => thinkingExpanded.value || (isStreaming.value && !thinkingPinned.value),
+)
 
 /**
  * Single-line thinking (no newline) renders directly without any collapse
@@ -144,9 +151,9 @@ const thinkingIsMultiLine = computed(() => {
 })
 
 function toggleThinking() {
-  if (isStreaming.value) return
   thinkingPinned.value = true
-  thinkingExpanded.value = !thinkingExpanded.value
+  // 以当前实际展示状态取反：流式展开时第一次点击 = 折叠，再点 = 展开。
+  thinkingExpanded.value = !showThinkingExpanded.value
 }
 
 /**
@@ -314,8 +321,9 @@ async function downloadFile(attId: string, fileName: string) {
     <button v-show="showCopyBtn" class="message-copy-btn" type="button" @click="copyMessage">Copy</button>
 
     <!-- Thinking：单行直接完整渲染（不折叠，省一个无意义的交互）；
-          多行才走折叠预览 + click 切换；流式时强制展开。 -->
-    <div v-if="message.thinking" class="thinking-area">
+          多行才走折叠预览 + click 切换；流式时强制展开。
+          contentOnly 时 thinking 已进 ProcessGroup，这里只渲染正文。 -->
+    <div v-if="message.thinking && !contentOnly" class="thinking-area">
       <template v-if="thinkingIsMultiLine">
         <div
           v-if="!showThinkingExpanded"
@@ -341,7 +349,7 @@ async function downloadFile(attId: string, fileName: string) {
     <MarkdownView :source="message.content || ''" class="message-content" :streaming="isStreaming" />
 
     <!-- Tool calls：每张卡片由 tool-blocks 注册表解析（未知工具一律回落到默认卡片） -->
-    <div v-if="toolBlocks.length > 0" class="message-toolcalls">
+    <div v-if="!contentOnly && toolBlocks.length > 0" class="message-toolcalls">
       <template v-for="entry in toolBlocks" :key="entry.tc.id">
         <PluginToolCard
           v-if="entry.replaceRule"

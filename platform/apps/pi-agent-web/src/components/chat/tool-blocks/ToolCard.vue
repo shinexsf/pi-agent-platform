@@ -265,7 +265,8 @@ const pillState = computed(() => {
 
 @media (prefers-reduced-motion: reduce) {
   .tc-spinner {
-    animation-duration: 1.8s;
+    animation-duration: 1.8s !important;
+    animation-iteration-count: infinite !important;
   }
 }
 

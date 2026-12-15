@@ -161,11 +161,19 @@ function extractUsage(raw: unknown): MessageUsageDTO | undefined {
 /**
  * 创建一个会话级投影器。
  *
- * messageId 由投影器自己分配（`msg-N`）：pi 的原始事件不带稳定 id，而这个 id 是
- * 客户端把 `message_start` / `message_update` / `message_end` 串成一条消息的唯一依据。
- * 分配规则只看"这是本会话的第几次 message_start"，所以不需要 worker 传任何东西。
+ * messageId 由投影器自己分配：pi 的原始事件不带稳定 id，而这个 id 是客户端把
+ * `message_start` / `message_update` / `message_end` 串成一条消息的唯一依据。
+ *
+ * 必须带 per-instance nonce：投影器是按 SSE 订阅引用计数惰性创建/释放的
+ * （projector-host），所有订阅者断开或 server 重启后，下一批事件会创建新实例、
+ * 计数器从 1 重新开始。如果 id 只是 `msg-1`、`msg-2`…，客户端保留的旧别名/
+ * 旧实时消息会和这一代撞 id，把历史消息覆盖成别的角色（用户气泡里出现 assistant
+ * 内容）。`msg-${instanceTag}-${n}` 让不同实例的 id 空间永不重叠。
  */
 export function createSessionProjector(): SessionProjector {
+  const instanceTag = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  const nextMessageId = () => `msg-${instanceTag}-${++messageCounter}`;
+  const orphanMessageId = `msg-${instanceTag}-0`;
   let messageCounter = 0;
   let currentMessageId: string | null = null;
   /** 当前消息的墙钟起点（用于 message_end 的 durationMs）。 */
@@ -247,10 +255,10 @@ export function createSessionProjector(): SessionProjector {
           const rawRole = (raw.message as { role?: unknown } | undefined)?.role;
           if (rawRole === 'system' || rawRole === 'custom') return null;
           if (name === 'message_start') {
-            currentMessageId = `msg-${++messageCounter}`;
+            currentMessageId = nextMessageId();
             messageStartedAt = Date.now();
           }
-          const messageId = currentMessageId ?? 'msg-0';
+          const messageId = currentMessageId ?? orphanMessageId;
           const delta = fromMessage(raw, messageId, raw.parentId);
           const isEnd = name === 'message_end';
           if (isEnd) {

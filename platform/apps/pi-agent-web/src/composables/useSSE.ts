@@ -143,23 +143,42 @@ export function useSSE(options: UseSSEOptions) {
 
   // ── Live delta vs. history-load reconciliation ──
   //
-  // 实时流消息 id 是投影器自增的 `msg-N`，历史消息 id 是 pi 落盘的 entry id
-  // ——两套 id 空间永远对不上。在拉历史/重连与发送重叠时，同一条消息可能在
-  // 历史快照和实时流里各出现一次（两个气泡）。对账规则：
+  // 实时流消息 id 是投影器分配的 `msg-<instance>-<n>`（带 per-instance nonce），
+  // 历史消息 id 是 pi 落盘的 entry id —— 两套 id 空间永远对不上。在拉历史/重连
+  // 与发送重叠时，同一条消息可能在历史快照和实时流里各出现一次（两个气泡）。
+  // 对账规则：
   //   - loadHistory 落地时把当前实时消息逐条与历史匹配：匹配上的建立 id 别名
   //     并丢弃实时副本；匹配不上的（正在流式/尚未落盘）保留在尾部。
-  //   - 历史刚加载完后若有迟到的实时帧（msg-N）匹配历史尾部，同样走别名合并。
+  //   - 历史刚加载完后若有迟到的实时帧匹配历史尾部，同样走别名合并。
+  //   - 别名只在角色一致时生效：投影器实例重建后即使再有 id 复用（旧服务端），
+  //     也绝不把 assistant delta 写进历史里的 user 消息（反之亦然）。
   const liveIdAlias = new Map<string, string>()
   const claimedHistoryIds = new Set<string>()
   let lastHistoryLoadAt = 0
   /** 实时 delta 递增序号：历史对账时据此判断哪些实时消息在拉取期间有新进展。 */
   let liveDeltaSeq = 0
 
-  function resolveMessageById(messageId: string): MessageDTO | undefined {
+  // ── Tool result 缓存（toolCallId → 最终结果） ──
+  // tool_result / toolResult message_end 到达时先写这里，再回填到消息的 toolCall。
+  // 作用：assistant 的 message_update 会用最新快照整组替换 toolCalls（快照里没有
+  // result/duration），历史重载也会用服务端副本替换消息——没有缓存的话，已经到达
+  // 的结果会被抹掉，卡片就永远停在执行中。
+  interface ToolResultCacheEntry {
+    result?: string
+    isError?: boolean
+    durationMs?: number
+    images?: MessageDTO['images']
+  }
+  const toolResultCache = new Map<string, ToolResultCacheEntry>()
+
+  function resolveMessageById(messageId: string, role?: MessageDTO['role']): MessageDTO | undefined {
     const direct = messages.value.find((m) => m.id === messageId)
-    if (direct) return direct
+    if (direct && (!role || direct.role === role)) return direct
     const alias = liveIdAlias.get(messageId)
-    return alias ? messages.value.find((m) => m.id === alias) : undefined
+    if (!alias) return undefined
+    const aliased = messages.value.find((m) => m.id === alias)
+    if (aliased && (!role || aliased.role === role)) return aliased
+    return undefined
   }
 
   function toolCallIdSignature(m: { toolCalls?: Array<{ id: string }> }): string {
@@ -182,6 +201,34 @@ export function useSSE(options: UseSSEOptions) {
       return false
     }
     return false
+  }
+
+  /**
+   * alias 指向的历史消息是否真的就是这条 delta 的那条消息（防止上一代投影器
+   * 复用 `msg-N` 时，把新消息的 delta 写进另一个角色的历史消息）。
+   * content/thinking 都是累积快照，允许前缀关系；toolCalls 只比 id 集合。
+   */
+  function isCompatibleDelta(existing: MessageDTO, delta: MessageDeltaDTO): boolean {
+    if (existing.role !== delta.role) return false
+    if (delta.role === 'user') {
+      return delta.content === undefined || (existing.content ?? '') === delta.content
+    }
+    if (delta.role === 'assistant') {
+      const ec = existing.content ?? ''
+      const dc = delta.content ?? ''
+      if (ec && dc && !(ec.startsWith(dc) || dc.startsWith(ec))) return false
+      const et = existing.thinking ?? ''
+      const dt = delta.thinking ?? ''
+      if (et && dt && !(et.startsWith(dt) || dt.startsWith(et))) return false
+      const eIds = toolCallIdSignature(existing)
+      const dIds = (delta.toolCalls ?? []).map((t) => t.id).sort().join(',')
+      if (eIds && dIds && eIds !== dIds) return false
+      // 已有 toolCalls 的消息，后续快照不应丢掉 toolCalls（否则是另一条
+      // assistant 消息恰好撞到了这个 id）。
+      if (eIds && !dIds && (delta.content !== undefined || delta.thinking !== undefined)) return false
+      return true
+    }
+    return true
   }
 
   /** 历史刚加载后的迟到实时帧：匹配历史尾部已有消息则建别名合并。 */
@@ -217,21 +264,54 @@ export function useSSE(options: UseSSEOptions) {
       mergeToolResultToAssistant(delta)
       return
     }
-    let messageId = delta.messageId
-    const alias = liveIdAlias.get(messageId)
-    if (alias) messageId = alias
-    let existing = messages.value.find((m) => m.id === messageId)
+
+    let targetId = delta.messageId
+    let existing: MessageDTO | undefined
+
+    // 1) 先看已有别名。目标必须存在且角色一致，否则视为上一代投影器遗留的
+    //    失效别名直接丢弃（不能让它改写别的消息）。
+    const alias = liveIdAlias.get(delta.messageId)
+    if (alias) {
+      const aliased = messages.value.find((m) => m.id === alias)
+      if (aliased && isCompatibleDelta(aliased, delta)) {
+        targetId = alias
+        existing = aliased
+      } else {
+        liveIdAlias.delete(delta.messageId)
+      }
+    }
+
+    // 2) 直接按 id 命中：角色必须一致。极端情况下 id 撞车 + 角色不同，绝不覆盖
+    //    原消息（否则 user 气泡会变成 assistant 内容），给这个 delta 造新 id。
+    if (!existing) {
+      const direct = messages.value.find((m) => m.id === delta.messageId)
+      if (direct && direct.role === delta.role) {
+        targetId = delta.messageId
+        existing = direct
+      } else if (direct) {
+        targetId = `${delta.messageId}~${++liveDeltaSeq}`
+      }
+    }
+
+    // 3) 历史刚加载后的迟到帧：按内容/工具调用匹配历史尾部。
     if (!existing) {
       const aliasTarget = tryAliasToRecentHistory(delta)
       if (aliasTarget) {
-        messageId = aliasTarget.id
+        targetId = aliasTarget.id
         existing = aliasTarget
       }
     }
+
     if (existing) {
+      // 已经 message_end 的消息不再接受迟到快照（否则会用旧的半成品覆盖完整内容，
+      // 且可能把 __isStreaming 又顶回 true）。
+      if ((existing as any).__streamEnded) return
       if (delta.content !== undefined) existing.content = delta.content
       if (delta.thinking !== undefined) existing.thinking = delta.thinking
-      if (delta.toolCalls !== undefined) existing.toolCalls = delta.toolCalls
+      if (delta.toolCalls !== undefined) {
+        existing.toolCalls = delta.toolCalls
+        hydrateToolCallsFromCache(existing)
+      }
       if (delta.model) existing.model = delta.model
       if (delta.provider) existing.provider = delta.provider
       if (delta.stopReason) existing.stopReason = delta.stopReason
@@ -246,7 +326,7 @@ export function useSSE(options: UseSSEOptions) {
       ;(existing as any).__liveTouched = ++liveDeltaSeq
     } else {
       const msg: MessageDTO = {
-        id: delta.messageId,
+        id: targetId,
         parentId: delta.parentId,
         role: delta.role,
         content: delta.content ?? '',
@@ -262,9 +342,56 @@ export function useSSE(options: UseSSEOptions) {
         durationMs: delta.durationMs,
         timestamp: Date.now(),
       }
+      hydrateToolCallsFromCache(msg)
       ;(msg as any).__liveTouched = ++liveDeltaSeq
       messages.value.push(msg)
     }
+  }
+
+  /** 把缓存里的工具结果回填到消息的 toolCalls（只补缺，不盖已有值）。 */
+  function hydrateToolCallsFromCache(msg: Pick<MessageDTO, 'toolCalls'>) {
+    if (!msg.toolCalls) return
+    for (const tc of msg.toolCalls) {
+      const cached = toolResultCache.get(tc.id)
+      if (!cached) continue
+      if (typeof cached.result === 'string' && tc.result === undefined) tc.result = cached.result
+      if (typeof cached.isError === 'boolean') tc.isError = cached.isError
+      if (typeof cached.durationMs === 'number' && tc.durationMs === undefined) tc.durationMs = cached.durationMs
+      if (cached.images && !tc.images) tc.images = cached.images
+    }
+  }
+
+  /** 把历史里已经合并好的 tool result 写进缓存，供后续覆盖/重载保留。 */
+  function cacheHistoryToolResults(msgs: MessageDTO[]) {
+    for (const msg of msgs) {
+      for (const tc of msg.toolCalls ?? []) {
+        if (tc.result === undefined && typeof tc.isError !== 'boolean') continue
+        const prev = toolResultCache.get(tc.id)
+        if (!prev) {
+          toolResultCache.set(tc.id, {
+            result: tc.result,
+            isError: tc.isError,
+            durationMs: tc.durationMs,
+            images: tc.images,
+          })
+        } else {
+          if (prev.result === undefined && tc.result !== undefined) prev.result = tc.result
+          if (prev.isError === undefined && typeof tc.isError === 'boolean') prev.isError = tc.isError
+          if (prev.durationMs === undefined && typeof tc.durationMs === 'number') prev.durationMs = tc.durationMs
+          if (!prev.images && tc.images) prev.images = tc.images
+        }
+      }
+    }
+  }
+
+  function hasUnresolvedToolCalls(): boolean {
+    for (const msg of messages.value) {
+      if (msg.role !== 'assistant' || !msg.toolCalls) continue
+      for (const tc of msg.toolCalls) {
+        if (tc.result === undefined && !tc.isError) return true
+      }
+    }
+    return false
   }
 
   /**
@@ -280,44 +407,38 @@ export function useSSE(options: UseSSEOptions) {
     patch: { result?: string; isError?: boolean; durationMs?: number },
   ) {
     if (!toolCallId) return
+    const next: ToolResultCacheEntry = { ...(toolResultCache.get(toolCallId) ?? {}) }
+    if (typeof patch.result === 'string') next.result = patch.result
+    if (typeof patch.isError === 'boolean') next.isError = patch.isError
+    if (typeof patch.durationMs === 'number') next.durationMs = patch.durationMs
+    toolResultCache.set(toolCallId, next)
     for (const msg of messages.value) {
       const tc = msg.toolCalls?.find((t) => t.id === toolCallId)
       if (!tc) continue
-      if (typeof patch.result === 'string') tc.result = patch.result
-      if (typeof patch.isError === 'boolean') tc.isError = patch.isError
-      if (typeof patch.durationMs === 'number') tc.durationMs = patch.durationMs
+      if (typeof next.result === 'string') tc.result = next.result
+      if (typeof next.isError === 'boolean') tc.isError = next.isError
+      if (typeof next.durationMs === 'number') tc.durationMs = next.durationMs
       return
     }
   }
 
   function mergeToolResultToAssistant(delta: MessageDeltaDTO) {
     if (!delta.toolCallId) return
-    for (const msg of messages.value) {
-      if (msg.toolCalls) {
-        const tc = msg.toolCalls.find((t) => t.id === delta.toolCallId)
-        if (tc) {
-          // Tool results with no text content (image-only / empty result) still
-          // mean "finished" — use '' so toolStatus stops rendering [running].
-          if (delta.content !== undefined) tc.result = delta.content
-          else if (tc.result === undefined) tc.result = ''
-          // pi SDK's ToolResultMessage has `isError: boolean` as a top-level
-          // field on the message. Worker forwards it on the MessageDeltaDTO
-          // (not via stopReason, which is assistant-only). Fall back to the
-          // delta's toolCalls[0].isError for the older tool_result SSE path
-          // — that event carries the same flag inside the toolCalls array.
-          if (typeof delta.isError === 'boolean') {
-            tc.isError = delta.isError
-          } else if (delta.toolCalls?.[0] && typeof delta.toolCalls[0].isError === 'boolean') {
-            tc.isError = delta.toolCalls[0].isError
-          }
-          // 注意：不要拿 delta.durationMs 盖 tc.durationMs —— 那是 toolResult
-          // 消息自身的墙钟，不是工具执行耗时；工具耗时只认 toolCalls[].durationMs。
-          const incoming = delta.toolCalls?.find((t) => t.id === delta.toolCallId)
-          if (incoming && typeof incoming.durationMs === 'number') tc.durationMs = incoming.durationMs
-          return
-        }
-      }
-    }
+    const incoming = delta.toolCalls?.find((t) => t.id === delta.toolCallId)
+    // Tool results with no text content (image-only / empty result) still mean
+    // "finished" — use '' so toolStatus stops rendering running.
+    const cachedResult = toolResultCache.get(delta.toolCallId)?.result
+    const result = delta.content ?? (cachedResult !== undefined ? cachedResult : '')
+    const isError =
+      typeof delta.isError === 'boolean'
+        ? delta.isError
+        : typeof delta.toolCalls?.[0]?.isError === 'boolean'
+          ? delta.toolCalls[0].isError
+          : undefined
+    // 注意：不要拿 delta.durationMs 盖 tc.durationMs —— 那是 toolResult 消息
+    // 自身的墙钟，不是工具执行耗时；工具耗时只认 toolCalls[].durationMs。
+    const durationMs = typeof incoming?.durationMs === 'number' ? incoming.durationMs : undefined
+    applyToolResultToCall(delta.toolCallId, { result, isError, durationMs })
   }
 
   // ── Provider-failure / auto-retry bookkeeping ──
@@ -376,13 +497,27 @@ export function useSSE(options: UseSSEOptions) {
   // "collapsed preview when done, expanded while streaming" behavior in
   // MessageItem for thinking + toolResult. History reload doesn't set this
   // field → defaults to undefined/false → old messages stay collapsed (good).
-  function markMessageStreaming(messageId: string) {
-    const m = resolveMessageById(messageId)
-    if (m) (m as any).__isStreaming = true
+  // `__streamEnded` guards against a late `message_update` arriving after
+  // `message_end`: without it the flag flips back to true and the block gets
+  // stuck expanded with clicks ignored (toggle was a no-op while streaming).
+  function markMessageStreaming(messageId: string, role?: MessageDTO['role']) {
+    const m = resolveMessageById(messageId, role)
+    if (m && !(m as any).__streamEnded) (m as any).__isStreaming = true
   }
-  function markMessageEnded(messageId: string) {
-    const m = resolveMessageById(messageId)
-    if (m) (m as any).__isStreaming = false
+  function markMessageEnded(messageId: string, role?: MessageDTO['role']) {
+    const m = resolveMessageById(messageId, role)
+    if (!m) return
+    ;(m as any).__isStreaming = false
+    ;(m as any).__streamEnded = true
+  }
+  /** 兜底：一轮结束/worker 消失/重连时，任何残留的 streaming 标记一律落盘。 */
+  function clearAllStreaming() {
+    for (const m of messages.value) {
+      if ((m as any).__isStreaming) {
+        ;(m as any).__isStreaming = false
+        ;(m as any).__streamEnded = true
+      }
+    }
   }
 
   // ── Error handling ──
@@ -533,6 +668,7 @@ export function useSSE(options: UseSSEOptions) {
       run.markSettled()
       sending.value = false
       clearRetryStatus()
+      clearAllStreaming()
     })
 
     eventSource.addEventListener('session_disposed', () => {
@@ -540,6 +676,7 @@ export function useSSE(options: UseSSEOptions) {
       run.markDisposed()
       sending.value = false
       clearRetryStatus()
+      clearAllStreaming()
     })
 
     // pi auto-retry: the provider call failed and will be re-issued with backoff.
@@ -572,7 +709,7 @@ export function useSSE(options: UseSSEOptions) {
       try {
         const delta: MessageDeltaDTO = JSON.parse((e as MessageEvent).data)
         applyDelta(delta)
-        markMessageStreaming(delta.messageId)
+        markMessageStreaming(delta.messageId, delta.role)
       } catch (err) {
         console.error('[SSE] failed to parse message_update:', err)
       }
@@ -582,10 +719,10 @@ export function useSSE(options: UseSSEOptions) {
       try {
         const delta: MessageDeltaDTO = JSON.parse((e as MessageEvent).data)
         applyDelta(delta)
-        markMessageEnded(delta.messageId)
+        markMessageEnded(delta.messageId, delta.role)
         // Fetch attachments for user messages with <file attId> tags
         if (delta.role === 'user' && delta.content) {
-          const msg = resolveMessageById(delta.messageId)
+          const msg = resolveMessageById(delta.messageId, 'user')
           if (msg && !msg.images?.length && !fileAttachmentsByMsg.value.has(msg.id)) {
             fetchUserMessageAttachments(msg)
           }
@@ -658,6 +795,10 @@ export function useSSE(options: UseSSEOptions) {
 
     eventSource.addEventListener('agent_end', () => {
       sending.value = false
+      clearAllStreaming()
+      // 有工具卡片还缺最终结果（事件丢失/被快照覆盖）时，从历史补一次，
+      // 避免卡片永远停在执行中。
+      if (hasUnresolvedToolCalls()) void resyncNewest()
       // Refresh context so the InputBox's context-usage ring shows the new
       // window occupancy for this turn. Each turn is a natural refresh
       // boundary — between turns the value is stale but not used for
@@ -825,7 +966,14 @@ export function useSSE(options: UseSSEOptions) {
           merged.push(lm)
         }
       }
+      cacheHistoryToolResults(merged)
+      for (const msg of merged) hydrateToolCallsFromCache(msg)
       messages.value = merged
+      // 清理指向已被挤出当前窗口 / 已消失消息的旧别名。
+      const liveIds = new Set(messages.value.map((m) => m.id))
+      for (const [from, to] of liveIdAlias) {
+        if (!liveIds.has(to)) liveIdAlias.delete(from)
+      }
       lastHistoryLoadAt = Date.now()
       // Fetch file attachments for user messages with <file attId> tags
       for (const msg of messages.value) {

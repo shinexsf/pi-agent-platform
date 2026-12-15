@@ -2,7 +2,9 @@
 import { computed, ref, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import type { MessageDTO } from '@pi-agent-platform/shared-types'
 import MessageItem from './MessageItem.vue'
+import ProcessGroup from './ProcessGroup.vue'
 import TypingIndicator from './TypingIndicator.vue'
+import { buildDisplayItems } from './processGroup'
 
 const props = defineProps<{
   messages: MessageDTO[]
@@ -42,6 +44,9 @@ function retryLast() {
 
 const messagesEl = ref<HTMLElement | null>(null)
 const autoScroll = ref(true)
+
+/** 消息 → 展示项：过程块（thinking + tool 卡片）按连续段成组折叠，assistant 正文不折。 */
+const displayItems = computed(() => buildDisplayItems(props.messages, Boolean(props.sending)))
 
 /**
  * 末尾 typing 指示器只在「还没有流式气泡」时显示。
@@ -255,18 +260,25 @@ watch(
         <div v-if="messages.length === 0" class="empty-state">
           Send a message to start the conversation.
         </div>
-        <MessageItem
-          v-for="msg in messages"
-          :key="msg.id"
-          :message="msg"
-          :agent-id="agentId"
-          :file-attachments="fileAttachmentsByMsg?.get(msg.id)"
-          @retry="(text: string, agentId: string) => emit('retry', text, agentId)"
-          @retry-last="retryLast"
-          @dismiss-error="(id: string) => emit('dismissError', id)"
-          :rewind-disabled="rewindDisabled"
-          @rewind="(entryId: string) => emit('rewind', entryId)"
-        />
+        <template v-for="item in displayItems" :key="item.key">
+          <ProcessGroup
+            v-if="item.kind === 'process'"
+            :blocks="item.blocks"
+            :live="item.live"
+          />
+          <MessageItem
+            v-else
+            :message="item.message"
+            :content-only="item.contentOnly"
+            :agent-id="agentId"
+            :file-attachments="fileAttachmentsByMsg?.get(item.message.id)"
+            @retry="(text: string, agentId: string) => emit('retry', text, agentId)"
+            @retry-last="retryLast"
+            @dismiss-error="(id: string) => emit('dismissError', id)"
+            :rewind-disabled="rewindDisabled"
+            @rewind="(entryId: string) => emit('rewind', entryId)"
+          />
+        </template>
         <!-- Auto-retry banner: the run is still alive, so this is progress, not an error. -->
         <div v-if="retrying" class="retry-banner">
           <span class="retry-spinner" />

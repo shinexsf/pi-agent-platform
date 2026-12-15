@@ -94,6 +94,7 @@ function toggleUserBubble() {
 const isStreaming = computed(() => Boolean((props.message as any).__isStreaming))
 
 const thinkingExpanded = ref(false)
+const thinkingPinned = ref(false)
 const toolResultExpanded = ref(new Set<string>())
 // Per-arg collapse state, keyed by `${tcId}.${argKey}`.
 // Each toolCall arg may itself be a multi-line string (e.g. grep/cat output);
@@ -101,7 +102,9 @@ const toolResultExpanded = ref(new Set<string>())
 // thinking + toolResult. Click to toggle; click-while-streaming is a no-op.
 const argsExpanded = ref(new Set<string>())
 
-const showThinkingExpanded = computed(() => thinkingExpanded.value || isStreaming.value)
+const showThinkingExpanded = computed(
+  () => thinkingExpanded.value || (isStreaming.value && !thinkingPinned.value),
+)
 
 /**
  * Single-line thinking (no newline) renders directly without any collapse
@@ -119,8 +122,8 @@ function isToolResultExpanded(tcId: string): boolean {
 }
 
 function toggleThinking() {
-  if (isStreaming.value) return
-  thinkingExpanded.value = !thinkingExpanded.value
+  thinkingPinned.value = true
+  thinkingExpanded.value = !showThinkingExpanded.value
 }
 
 function toggleToolResult(tcId: string) {
@@ -951,7 +954,8 @@ function toolIcon(name: string): string {
 
 @media (prefers-reduced-motion: reduce) {
   .tool-spinner {
-    animation-duration: 1.8s;
+    animation-duration: 1.8s !important;
+    animation-iteration-count: infinite !important;
   }
 }
 

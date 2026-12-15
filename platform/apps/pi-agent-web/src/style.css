@@ -1214,4 +1214,13 @@ textarea.control {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+
+  /* Loading 指示器是状态信息，不能一起停掉——降速到慢转即可。 */
+  .tc-spinner,
+  .retry-spinner,
+  .spinner,
+  .tool-spinner {
+    animation-duration: 1.8s !important;
+    animation-iteration-count: infinite !important;
+  }
 }

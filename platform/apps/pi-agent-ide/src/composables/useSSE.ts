@@ -131,19 +131,33 @@ export function useSSE(options: UseSSEOptions) {
   let eventSource: SseTransport | null = null
 
   // ── Live delta vs. history-load reconciliation ──
-  // 实时流 id (`msg-N`) 与历史 id (pi entry id) 是两套空间：loadHistory 落地时
-  // 把实时消息逐条与历史匹配（匹配上→id 别名 + 丢实时副本；匹配不上→保留）；
-  // 历史刚加载后的迟到实时帧也走尾部匹配别名，避免同一条消息两个气泡。
+  // 实时流 id (`msg-<instance>-<n>`) 与历史 id (pi entry id) 是两套空间：
+  // loadHistory 落地时把实时消息逐条与历史匹配（匹配上→id 别名 + 丢实时副本；
+  // 匹配不上→保留）；历史刚加载后的迟到实时帧也走尾部匹配别名，避免同一条
+  // 消息两个气泡。别名只在角色一致时生效，避免旧投影器实例的 id 撞车把
+  // assistant delta 写进历史 user 消息。
   const liveIdAlias = new Map<string, string>()
   const claimedHistoryIds = new Set<string>()
   let lastHistoryLoadAt = 0
   let liveDeltaSeq = 0
 
-  function resolveMessageById(messageId: string): MessageDTO | undefined {
+  // toolCallId → 最终结果缓存（防止 message_update / loadHistory 覆盖已到的 result）
+  interface ToolResultCacheEntry {
+    result?: string
+    isError?: boolean
+    durationMs?: number
+    images?: MessageDTO['images']
+  }
+  const toolResultCache = new Map<string, ToolResultCacheEntry>()
+
+  function resolveMessageById(messageId: string, role?: MessageDTO['role']): MessageDTO | undefined {
     const direct = messages.value.find((m) => m.id === messageId)
-    if (direct) return direct
+    if (direct && (!role || direct.role === role)) return direct
     const alias = liveIdAlias.get(messageId)
-    return alias ? messages.value.find((m) => m.id === alias) : undefined
+    if (!alias) return undefined
+    const aliased = messages.value.find((m) => m.id === alias)
+    if (aliased && (!role || aliased.role === role)) return aliased
+    return undefined
   }
 
   function toolCallIdSignature(m: { toolCalls?: Array<{ id: string }> }): string {
@@ -165,6 +179,28 @@ export function useSSE(options: UseSSEOptions) {
       return false
     }
     return false
+  }
+
+  /** alias 目标是否确实就是这条 delta 的消息（防旧投影器复用 id 误写别的历史消息）。 */
+  function isCompatibleDelta(existing: MessageDTO, delta: MessageDeltaDTO): boolean {
+    if (existing.role !== delta.role) return false
+    if (delta.role === 'user') {
+      return delta.content === undefined || (existing.content ?? '') === delta.content
+    }
+    if (delta.role === 'assistant') {
+      const ec = existing.content ?? ''
+      const dc = delta.content ?? ''
+      if (ec && dc && !(ec.startsWith(dc) || dc.startsWith(ec))) return false
+      const et = existing.thinking ?? ''
+      const dt = delta.thinking ?? ''
+      if (et && dt && !(et.startsWith(dt) || dt.startsWith(et))) return false
+      const eIds = toolCallIdSignature(existing)
+      const dIds = (delta.toolCalls ?? []).map((t) => t.id).sort().join(',')
+      if (eIds && dIds && eIds !== dIds) return false
+      if (eIds && !dIds && (delta.content !== undefined || delta.thinking !== undefined)) return false
+      return true
+    }
+    return true
   }
 
   /** 历史刚加载后的迟到实时帧：匹配历史尾部已有消息则建别名合并。 */
@@ -200,21 +236,50 @@ export function useSSE(options: UseSSEOptions) {
       mergeToolResultToAssistant(delta)
       return
     }
-    let messageId = delta.messageId
-    const alias = liveIdAlias.get(messageId)
-    if (alias) messageId = alias
-    let existing = messages.value.find((m) => m.id === messageId)
+
+    let targetId = delta.messageId
+    let existing: MessageDTO | undefined
+
+    // 1) 别名目标必须存在且角色一致；失效的旧别名直接丢弃。
+    const alias = liveIdAlias.get(delta.messageId)
+    if (alias) {
+      const aliased = messages.value.find((m) => m.id === alias)
+      if (aliased && isCompatibleDelta(aliased, delta)) {
+        targetId = alias
+        existing = aliased
+      } else {
+        liveIdAlias.delete(delta.messageId)
+      }
+    }
+
+    // 2) 直接按 id 命中：角色不同绝不覆盖，另造新 id。
+    if (!existing) {
+      const direct = messages.value.find((m) => m.id === delta.messageId)
+      if (direct && direct.role === delta.role) {
+        targetId = delta.messageId
+        existing = direct
+      } else if (direct) {
+        targetId = `${delta.messageId}~${++liveDeltaSeq}`
+      }
+    }
+
+    // 3) 历史刚加载后的迟到帧：按内容/工具调用匹配历史尾部。
     if (!existing) {
       const aliasTarget = tryAliasToRecentHistory(delta)
       if (aliasTarget) {
-        messageId = aliasTarget.id
+        targetId = aliasTarget.id
         existing = aliasTarget
       }
     }
+
     if (existing) {
+      if ((existing as any).__streamEnded) return
       if (delta.content !== undefined) existing.content = delta.content
       if (delta.thinking !== undefined) existing.thinking = delta.thinking
-      if (delta.toolCalls !== undefined) existing.toolCalls = delta.toolCalls
+      if (delta.toolCalls !== undefined) {
+        existing.toolCalls = delta.toolCalls
+        hydrateToolCallsFromCache(existing)
+      }
       if (delta.model) existing.model = delta.model
       if (delta.provider) existing.provider = delta.provider
       if (delta.stopReason) existing.stopReason = delta.stopReason
@@ -224,7 +289,7 @@ export function useSSE(options: UseSSEOptions) {
       ;(existing as any).__liveTouched = ++liveDeltaSeq
     } else {
       const msg: MessageDTO = {
-        id: delta.messageId,
+        id: targetId,
         parentId: delta.parentId,
         role: delta.role,
         content: delta.content ?? '',
@@ -238,9 +303,54 @@ export function useSSE(options: UseSSEOptions) {
         errorMessage: delta.errorMessage,
         timestamp: Date.now(),
       }
+      hydrateToolCallsFromCache(msg)
       ;(msg as any).__liveTouched = ++liveDeltaSeq
       messages.value.push(msg)
     }
+  }
+
+  function hydrateToolCallsFromCache(msg: Pick<MessageDTO, 'toolCalls'>) {
+    if (!msg.toolCalls) return
+    for (const tc of msg.toolCalls) {
+      const cached = toolResultCache.get(tc.id)
+      if (!cached) continue
+      if (typeof cached.result === 'string' && tc.result === undefined) tc.result = cached.result
+      if (typeof cached.isError === 'boolean') tc.isError = cached.isError
+      if (typeof cached.durationMs === 'number' && tc.durationMs === undefined) tc.durationMs = cached.durationMs
+      if (cached.images && !tc.images) tc.images = cached.images
+    }
+  }
+
+  function cacheHistoryToolResults(msgs: MessageDTO[]) {
+    for (const msg of msgs) {
+      for (const tc of msg.toolCalls ?? []) {
+        if (tc.result === undefined && typeof tc.isError !== 'boolean') continue
+        const prev = toolResultCache.get(tc.id)
+        if (!prev) {
+          toolResultCache.set(tc.id, {
+            result: tc.result,
+            isError: tc.isError,
+            durationMs: tc.durationMs,
+            images: tc.images,
+          })
+        } else {
+          if (prev.result === undefined && tc.result !== undefined) prev.result = tc.result
+          if (prev.isError === undefined && typeof tc.isError === 'boolean') prev.isError = tc.isError
+          if (prev.durationMs === undefined && typeof tc.durationMs === 'number') prev.durationMs = tc.durationMs
+          if (!prev.images && tc.images) prev.images = tc.images
+        }
+      }
+    }
+  }
+
+  function hasUnresolvedToolCalls(): boolean {
+    for (const msg of messages.value) {
+      if (msg.role !== 'assistant' || !msg.toolCalls) continue
+      for (const tc of msg.toolCalls) {
+        if (tc.result === undefined && !tc.isError) return true
+      }
+    }
+    return false
   }
 
   /** Merge a tool result into its card by toolCallId (immediate `tool_result` event). */
@@ -249,42 +359,34 @@ export function useSSE(options: UseSSEOptions) {
     patch: { result?: string; isError?: boolean; durationMs?: number },
   ) {
     if (!toolCallId) return
+    const next: ToolResultCacheEntry = { ...(toolResultCache.get(toolCallId) ?? {}) }
+    if (typeof patch.result === 'string') next.result = patch.result
+    if (typeof patch.isError === 'boolean') next.isError = patch.isError
+    if (typeof patch.durationMs === 'number') next.durationMs = patch.durationMs
+    toolResultCache.set(toolCallId, next)
     for (const msg of messages.value) {
       const tc = msg.toolCalls?.find((t) => t.id === toolCallId)
       if (!tc) continue
-      if (typeof patch.result === 'string') tc.result = patch.result
-      if (typeof patch.isError === 'boolean') tc.isError = patch.isError
-      if (typeof patch.durationMs === 'number') tc.durationMs = patch.durationMs
+      if (typeof next.result === 'string') tc.result = next.result
+      if (typeof next.isError === 'boolean') tc.isError = next.isError
+      if (typeof next.durationMs === 'number') tc.durationMs = next.durationMs
       return
     }
   }
 
   function mergeToolResultToAssistant(delta: MessageDeltaDTO) {
     if (!delta.toolCallId) return
-    for (const msg of messages.value) {
-      if (msg.toolCalls) {
-        const tc = msg.toolCalls.find((t) => t.id === delta.toolCallId)
-        if (tc) {
-          if (delta.content !== undefined) tc.result = delta.content
-          else if (tc.result === undefined) tc.result = ''
-          // pi SDK's ToolResultMessage has `isError: boolean` as a top-level
-          // field on the message. Worker forwards it on the MessageDeltaDTO
-          // (not via stopReason, which is assistant-only). Fall back to the
-          // delta's toolCalls[0].isError for the older tool_result SSE path
-          // — that event carries the same flag inside the toolCalls array.
-          if (typeof delta.isError === 'boolean') {
-            tc.isError = delta.isError
-          } else if (delta.toolCalls?.[0] && typeof delta.toolCalls[0].isError === 'boolean') {
-            tc.isError = delta.toolCalls[0].isError
-          }
-          // 不要拿 delta.durationMs 盖 tc.durationMs（那是 toolResult 消息墙钟，
-          // 不是工具执行耗时）；工具耗时只认 toolCalls[].durationMs。
-          const incoming = delta.toolCalls?.find((t) => t.id === delta.toolCallId)
-          if (incoming && typeof incoming.durationMs === 'number') tc.durationMs = incoming.durationMs
-          return
-        }
-      }
-    }
+    const incoming = delta.toolCalls?.find((t) => t.id === delta.toolCallId)
+    const cachedResult = toolResultCache.get(delta.toolCallId)?.result
+    const result = delta.content ?? (cachedResult !== undefined ? cachedResult : '')
+    const isError =
+      typeof delta.isError === 'boolean'
+        ? delta.isError
+        : typeof delta.toolCalls?.[0]?.isError === 'boolean'
+          ? delta.toolCalls[0].isError
+          : undefined
+    const durationMs = typeof incoming?.durationMs === 'number' ? incoming.durationMs : undefined
+    applyToolResultToCall(delta.toolCallId, { result, isError, durationMs })
   }
 
   // ── Provider-failure / auto-retry bookkeeping ──
@@ -343,13 +445,23 @@ export function useSSE(options: UseSSEOptions) {
   // "collapsed preview when done, expanded while streaming" behavior in
   // MessageItem for thinking + toolResult. History reload doesn't set this
   // field → defaults to undefined/false → old messages stay collapsed (good).
-  function markMessageStreaming(messageId: string) {
-    const m = resolveMessageById(messageId)
-    if (m) (m as any).__isStreaming = true
+  function markMessageStreaming(messageId: string, role?: MessageDTO['role']) {
+    const m = resolveMessageById(messageId, role)
+    if (m && !(m as any).__streamEnded) (m as any).__isStreaming = true
   }
-  function markMessageEnded(messageId: string) {
-    const m = resolveMessageById(messageId)
-    if (m) (m as any).__isStreaming = false
+  function markMessageEnded(messageId: string, role?: MessageDTO['role']) {
+    const m = resolveMessageById(messageId, role)
+    if (!m) return
+    ;(m as any).__isStreaming = false
+    ;(m as any).__streamEnded = true
+  }
+  function clearAllStreaming() {
+    for (const m of messages.value) {
+      if ((m as any).__isStreaming) {
+        ;(m as any).__isStreaming = false
+        ;(m as any).__streamEnded = true
+      }
+    }
   }
 
   // ── Error handling ──
@@ -465,7 +577,7 @@ export function useSSE(options: UseSSEOptions) {
       try {
         const delta: MessageDeltaDTO = JSON.parse((e as MessageEvent).data)
         applyDelta(delta)
-        markMessageStreaming(delta.messageId)
+        markMessageStreaming(delta.messageId, delta.role)
       } catch (err) {
         console.error('[SSE] failed to parse message_update:', err)
       }
@@ -475,10 +587,10 @@ export function useSSE(options: UseSSEOptions) {
       try {
         const delta: MessageDeltaDTO = JSON.parse((e as MessageEvent).data)
         applyDelta(delta)
-        markMessageEnded(delta.messageId)
+        markMessageEnded(delta.messageId, delta.role)
         // Fetch attachments for user messages with <file attId> tags
         if (delta.role === 'user' && delta.content) {
-          const msg = resolveMessageById(delta.messageId)
+          const msg = resolveMessageById(delta.messageId, 'user')
           if (msg && !msg.images?.length && !fileAttachmentsByMsg.value.has(msg.id)) {
             fetchUserMessageAttachments(msg)
           }
@@ -524,6 +636,9 @@ export function useSSE(options: UseSSEOptions) {
 
     eventSource.addEventListener('agent_end', () => {
       sending.value = false
+      clearAllStreaming()
+      // 有工具卡片缺结果时从历史补一次，避免事件丢失后卡片卡在 running。
+      if (hasUnresolvedToolCalls()) void resyncNewest()
       // Refresh context so the InputBox's context-usage ring shows the new
       // window occupancy for this turn. Each turn is a natural refresh
       // boundary — between turns the value is stale but not used for
@@ -724,7 +839,13 @@ export function useSSE(options: UseSSEOptions) {
           merged.push(lm)
         }
       }
+      cacheHistoryToolResults(merged)
+      for (const msg of merged) hydrateToolCallsFromCache(msg)
       messages.value = merged
+      const liveIds = new Set(messages.value.map((m) => m.id))
+      for (const [from, to] of liveIdAlias) {
+        if (!liveIds.has(to)) liveIdAlias.delete(from)
+      }
       lastHistoryLoadAt = Date.now()
       for (const msg of messages.value) {
         if (msg.role === 'user' && msg.content?.includes('<file ') && !msg.images?.length && !fileAttachmentsByMsg.value.has(msg.id)) {
