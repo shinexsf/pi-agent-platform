@@ -141,6 +141,7 @@ onUnmounted(() => {
       :class="{ 'thinking-empty': !current }"
       @click.stop="toggle"
     >
+      <svg class="thinking-glyph" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M12 4v3M12 17v3M4 12h3M17 12h3M6.3 6.3l2.1 2.1M15.6 15.6l2.1 2.1M17.7 6.3l-2.1 2.1M8.4 15.6l-2.1 2.1"/><circle cx="12" cy="12" r="2.4"/></svg>
       <span class="thinking-label">{{ current ?? 'thinking' }}</span>
       <svg class="thinking-chevron" viewBox="0 0 12 12" width="10" height="10" aria-hidden="true">
         <path d="M2 4 L6 8 L10 4" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round" />
@@ -171,28 +172,30 @@ onUnmounted(() => {
 <style scoped>
 .thinking-selector {
   position: relative;
-  flex: 0 1 auto;
-  min-width: 0;
+  flex: 0 0 auto;
 }
 
 .thinking-trigger {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   background: transparent;
-  border: none;
+  border: 1px solid transparent;
   color: var(--text);
   font-size: 12px;
   font-weight: 400;
-  padding: 2px 4px;
+  padding: 3px 6px;
   cursor: pointer;
-  border-radius: 3px;
-  flex: 0 1 auto;
-  min-width: 0;
+  border-radius: 6px;
+  flex: 0 0 auto;
   overflow: hidden;
 }
 .thinking-trigger:hover {
   background: var(--surface-hover);
+}
+.thinking-glyph {
+  flex-shrink: 0;
+  color: var(--text-tertiary);
 }
 .thinking-empty {
   color: var(--text-secondary);

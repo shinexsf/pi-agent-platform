@@ -239,6 +239,7 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  flex: 0 0 auto;
   font-size: 11px;
   color: var(--text-secondary);
   padding: 2px 6px;

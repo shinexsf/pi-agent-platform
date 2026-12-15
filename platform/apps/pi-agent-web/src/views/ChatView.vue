@@ -434,25 +434,27 @@ onUnmounted(() => {
     <header class="chat-header">
      <div class="header-inner">
       <div class="header-left">
-        <!-- 会话名称 -->
-        <div v-if="!isEditingTitle" class="title-display" @dblclick="startEditTitle">
-          <span class="title-text">{{ displayTitle }}</span>
-          <span class="title-hint">双击编辑</span>
+        <div class="title-block">
+          <!-- 会话名称 -->
+          <div v-if="!isEditingTitle" class="title-display" @dblclick="startEditTitle">
+            <span class="title-text">{{ displayTitle }}</span>
+            <span class="title-hint">双击编辑</span>
+          </div>
+          <input
+            v-else
+            ref="titleInputRef"
+            v-model="editingTitle"
+            class="title-input"
+            type="text"
+            maxlength="200"
+            placeholder="输入会话名称..."
+            @blur="saveTitle"
+            @keydown.enter="saveTitle"
+            @keydown.escape="cancelEditTitle"
+          />
+          <!-- Agent 名称：小字放在标题下方，不占横向空间 -->
+          <span v-if="agentName" class="agent-name">{{ agentName }}</span>
         </div>
-        <input
-          v-else
-          ref="titleInputRef"
-          v-model="editingTitle"
-          class="title-input"
-          type="text"
-          maxlength="200"
-          placeholder="输入会话名称..."
-          @blur="saveTitle"
-          @keydown.enter="saveTitle"
-          @keydown.escape="cancelEditTitle"
-        />
-        <!-- Agent名称 -->
-        <span v-if="agentName" class="agent-name">{{ agentName }}</span>
       </div>
       <div class="header-right">
         <!-- 主题切换：亮 / 暗（存 localStorage，首次跟系统） -->
@@ -973,8 +975,10 @@ onUnmounted(() => {
 
 .chat-footer {
   width: 100%;
-  max-width: 860px;
+  /* 内容宽保持 860；padding 用于底部留白（含移动端 safe-area） */
+  max-width: 888px;
   margin: 0 auto;
+  padding: 0 14px calc(14px + env(safe-area-inset-bottom));
   flex-shrink: 0;
 }
 
@@ -993,13 +997,26 @@ onUnmounted(() => {
   flex-shrink: 0;
 }
 
+/* 标题块：标题在上、Agent 名在下（小字），整体占满 header 左侧可用宽度 */
+.title-block {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+
 /* 会话名称 */
 .title-display {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 6px;
+  max-width: 100%;
+  min-width: 0;
   cursor: pointer;
-  padding: 4px 8px;
+  padding: 1px 8px;
   border-radius: 6px;
   transition: background-color 0.15s;
 }
@@ -1011,11 +1028,13 @@ onUnmounted(() => {
 .title-text {
   font-size: 14px;
   font-weight: 600;
+  line-height: 1.25;
   color: var(--text, #1a1a1a);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 300px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .title-hint {
@@ -1023,6 +1042,7 @@ onUnmounted(() => {
   color: var(--text-secondary, #666);
   opacity: 0;
   transition: opacity 0.15s;
+  flex-shrink: 0;
 }
 
 .title-display:hover .title-hint {
@@ -1033,22 +1053,26 @@ onUnmounted(() => {
   font-size: 14px;
   font-weight: 600;
   color: var(--text, #1a1a1a);
-  padding: 4px 8px;
+  padding: 2px 8px;
   border: 1px solid var(--accent, #3b82f6);
   border-radius: 6px;
   outline: none;
   background: var(--surface, #ffffff);
-  min-width: 200px;
+  width: 100%;
+  min-width: 0;
   max-width: 300px;
 }
 
-/* Agent名称 */
+/* Agent 名称：标题下方的小字（无胶囊背景，尽量不占空间） */
 .agent-name {
-  font-size: 12px;
-  color: var(--text-secondary, #666);
-  padding: 2px 8px;
-  background: var(--surface-hover, #f5f5f5);
-  border-radius: 4px;
+  font-size: 10.5px;
+  line-height: 1.2;
+  color: var(--text-tertiary, #657188);
+  padding: 0 8px;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* 连接状态点 */
@@ -1189,14 +1213,23 @@ onUnmounted(() => {
 
   .chat-footer {
     max-width: 100%;
+    padding: 0 10px calc(12px + env(safe-area-inset-bottom));
+  }
+
+  .title-block {
+    gap: 0;
   }
 
   .title-text {
-    max-width: 150px;
+    max-width: 100%;
   }
 
   .title-hint {
     display: none;
+  }
+
+  .agent-name {
+    font-size: 10px;
   }
 }
 </style>

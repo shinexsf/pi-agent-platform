@@ -19,6 +19,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import ImageGrid from '../ImageGrid.vue'
+import AppIcon from '../../ui/AppIcon.vue'
 import PluginToolRegion from './PluginToolRegion.vue'
 import { ruleFor } from './pluginToolCards'
 import type { ToolCall } from './types'
@@ -117,8 +118,31 @@ const pillState = computed(() => {
           :streaming="streaming"
         />
       </span>
-      <span v-if="durationLabel" class="tc-dur">{{ durationLabel }}</span>
-      <span class="tc-pill" :class="pillState">{{ status.label }}</span>
+      <span
+        v-if="pillState === 'run'"
+        class="tc-status tc-spinner"
+        role="status"
+        aria-label="running"
+        title="running"
+      />
+      <span
+        v-else-if="pillState === 'bad'"
+        class="tc-status tc-bad"
+        role="img"
+        aria-label="failed"
+        title="failed"
+      >
+        <AppIcon name="alert" :size="13" :stroke-width="2" />
+      </span>
+      <span
+        v-else
+        class="tc-status tc-ok"
+        role="img"
+        aria-label="completed"
+        title="completed"
+      >
+        <AppIcon name="check" :size="13" :stroke-width="2" />
+      </span>
     </div>
 
     <div v-if="expanded" class="tc-body">
@@ -137,7 +161,7 @@ const pillState = computed(() => {
 
     <ImageGrid v-if="call.images?.length" :images="call.images" variant="tool" />
 
-    <div v-if="$slots.foot || regionRule?.regions?.footer" class="tc-foot">
+    <div v-if="$slots.foot || regionRule?.regions?.footer || durationLabel" class="tc-foot">
       <slot name="foot" />
       <PluginToolRegion
         v-if="regionRule?.regions?.footer"
@@ -146,6 +170,7 @@ const pillState = computed(() => {
         :call="call"
         :streaming="streaming"
       />
+      <span v-if="durationLabel" class="tc-dur">{{ durationLabel }}</span>
     </div>
   </div>
 </template>
@@ -198,33 +223,50 @@ const pillState = computed(() => {
 
 .tc-dur {
   flex: 0 0 auto;
+  margin-left: auto;
   font-size: 11.5px;
   color: var(--text-tertiary);
   font-variant-numeric: tabular-nums;
 }
 
-.tc-pill {
+/* 状态不用文字 pill：running 转圈、completed 淡灰对号、failed 红色警示。 */
+.tc-status {
   flex: 0 0 auto;
-  font-size: 11px;
-  padding: 1px 7px;
-  border-radius: 20px;
-  border: 1px solid var(--border-strong);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+}
+
+.tc-spinner {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1.6px solid color-mix(in srgb, var(--accent) 25%, transparent);
+  border-top-color: var(--accent);
+  animation: tc-spin 0.7s linear infinite;
+}
+
+@keyframes tc-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.tc-ok {
   color: var(--text-tertiary);
+  opacity: 0.55;
 }
 
-.tc-pill.ok {
-  color: var(--success);
-  border-color: color-mix(in srgb, var(--success) 40%, transparent);
-}
-
-.tc-pill.bad {
+.tc-bad {
   color: var(--danger);
-  border-color: color-mix(in srgb, var(--danger) 40%, transparent);
 }
 
-.tc-pill.run {
-  color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+@media (prefers-reduced-motion: reduce) {
+  .tc-spinner {
+    animation-duration: 1.8s;
+  }
 }
 
 .tc-body {

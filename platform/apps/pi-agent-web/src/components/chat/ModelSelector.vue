@@ -128,6 +128,7 @@ onUnmounted(() => {
       :class="{ 'model-empty': !display }"
       @click.stop="toggle"
     >
+      <svg class="model-glyph" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 8 4.5-8 4.5-8-4.5zM4 12l8 4.5 8-4.5M4 16.5l8 4.5 8-4.5"/></svg>
       <span class="model-label">{{ display?.name ?? 'model' }}<span v-if="display?.provider" class="model-label-provider"> / {{ display.provider }}</span></span>
       <svg class="model-chevron" viewBox="0 0 12 12" width="10" height="10" aria-hidden="true">
         <path d="M2 4 L6 8 L10 4" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round" />
@@ -172,21 +173,25 @@ onUnmounted(() => {
 .model-trigger {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   background: transparent;
-  border: none;
+  border: 1px solid transparent;
   color: var(--text);
   font-size: 12px;
   font-weight: 400;
-  padding: 2px 4px;
+  padding: 3px 6px;
   cursor: pointer;
-  border-radius: 3px;
+  border-radius: 6px;
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
 }
 .model-trigger:hover {
   background: var(--surface-hover);
+}
+.model-glyph {
+  flex-shrink: 0;
+  color: var(--text-tertiary);
 }
 .model-empty {
   color: var(--text-secondary);

@@ -84,7 +84,7 @@ const sse = useSSE({ sessionId: props.sessionId })
 const commands = computed<SlashCommand[]>(() => sse.contextCache.value?.commands ?? [])
 
 // ── Resize handle (drag top edge to change height) ──
-const MIN_H = 96
+const MIN_H = 84
 const MAX_H = 360
 const wrapperHeight = ref<number | null>(null)
 let dragStartY = 0
@@ -563,8 +563,9 @@ onUnmounted(() => {
       :value="input"
       class="input-textarea"
       :disabled="disabled"
-      placeholder="Message…  (Enter to send, Shift+Enter newline, paste/drop to attach)"
-      rows="3"
+      placeholder="发消息…"
+      title="Enter 发送，Shift+Enter 换行，粘贴/拖入附件"
+      rows="2"
       @input="onInput"
       @paste="onPaste"
       @keydown="onKeyDown"
@@ -582,9 +583,12 @@ onUnmounted(() => {
           class="toolbar-icon-btn attach-btn"
           type="button"
           title="Attach image (PNG/JPEG/GIF/WebP, ≤ 25 MB)"
+          aria-label="Attach file"
           :disabled="attachmentsUploader ? undefined : true"
           @click="fileInputEl?.click()"
-        >+</button>
+        >
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 11.5 12 20a4.5 4.5 0 0 1-6.4-6.4l8.9-8.9a3 3 0 0 1 4.3 4.3l-8.9 8.9a1.5 1.5 0 0 1-2.2-2.2l8.2-8.2"/></svg>
+        </button>
         <input
           ref="fileInputEl"
           type="file"
@@ -611,9 +615,12 @@ onUnmounted(() => {
           class="steer-btn"
           type="button"
           data-tooltip="Send steer message (Enter)"
+          title="Send steer message (Enter)"
           aria-label="Send steer message"
           @click="sendSteer"
-        >⚡</button>
+        >
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2.5 4.5 13.5H10l-1 8 8.5-11H12z"/></svg>
+        </button>
         <button
           v-if="sending"
           class="abort-btn"
@@ -621,14 +628,20 @@ onUnmounted(() => {
           title="Stop agent"
           aria-label="Stop agent"
           @click="abortSend"
-        >■</button>
+        >
+          <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><rect x="6.5" y="6.5" width="11" height="11" rx="2.2" fill="currentColor"/></svg>
+        </button>
         <button
           v-else
           class="send-btn"
           type="button"
           :disabled="disabled || !input.trim()"
+          title="Send (Enter)"
+          aria-label="Send message"
           @click="send"
-        >▶</button>
+        >
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+        </button>
       </div>
     </div>
   </div>
@@ -637,14 +650,12 @@ onUnmounted(() => {
 <style scoped>
 .input-wrapper {
   position: relative;
-  /* Composer styled after the session-page prototype: a single rounded box
-     with a strong border, the textarea borderless inside it, and a solid
-     accent send button. */
+  /* 方案 A+B：细描边圆角卡片 + 轻浮层次（柔和投影 + 工具条 hairline 分隔）。 */
   background: var(--surface);
   border: 1px solid var(--border-strong);
   border-radius: 12px;
+  box-shadow: var(--shadow-soft);
   overflow: hidden;
-  min-height: 92px;
   max-height: 360px;
   display: flex;
   flex-direction: column;
@@ -653,11 +664,11 @@ onUnmounted(() => {
   transition: border-color 0.12s, box-shadow 0.12s;
 }
 .input-wrapper:hover {
-  border-color: var(--text-tertiary);
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--border-strong));
 }
 .input-wrapper:focus-within {
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent), var(--shadow-soft);
 }
 
 .input-pills {
@@ -673,15 +684,15 @@ onUnmounted(() => {
 .input-textarea {
   flex: 1;
   width: 100%;
-  min-height: 60px; /* ~3 lines @ 20px line-height */
-  padding: 10px 12px 2px;
+  min-height: 50px; /* ~2 lines @ 20px line-height */
+  padding: 9px 12px 2px;
   border: none;
   outline: none;
   background: transparent;
   color: var(--text);
   font-family: inherit;
   font-size: 13.5px;
-  line-height: 1.55;
+  line-height: 1.5;
   resize: none;
   overflow-y: auto;
   display: block;
@@ -728,15 +739,15 @@ onUnmounted(() => {
 .input-toolbar {
   display: flex;
   align-items: center;
-  padding: 4px 10px 8px;
+  padding: 4px 9px 6px 10px;
   flex-shrink: 0;
-  gap: 10px;
+  gap: 8px;
 }
 
 .toolbar-left {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex: 1;
   min-width: 0;
 }
@@ -754,12 +765,17 @@ onUnmounted(() => {
   color: var(--text-tertiary);
   cursor: pointer;
   font-size: 15px;
-  width: 26px;
-  height: 26px;
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  padding: 0;
   display: grid;
   place-items: center;
   border-radius: 7px;
   line-height: 1;
+}
+.toolbar-icon-btn svg {
+  display: block;
 }
 .toolbar-icon-btn:hover {
   background: var(--surface-hover);
@@ -779,13 +795,18 @@ onUnmounted(() => {
   flex-shrink: 0;
   display: grid;
   place-items: center;
+  padding: 0;
+}
+
+.send-btn svg,
+.abort-btn svg,
+.steer-btn svg {
+  display: block;
 }
 
 .send-btn {
-  width: 30px;
-  height: 30px;
-  padding: 0;
-  font-size: 12px;
+  width: 28px;
+  height: 28px;
   background: var(--accent);
   color: #fff;
 }
@@ -801,18 +822,15 @@ onUnmounted(() => {
 }
 
 .abort-btn {
-  width: 30px;
-  height: 30px;
-  padding: 0;
-  font-size: 11px;
+  width: 28px;
+  height: 28px;
   color: var(--danger);
   background: var(--danger-soft);
 }
 
 .steer-btn {
-  height: 30px;
-  padding: 0 8px;
-  font-size: 13px;
+  width: 28px;
+  height: 28px;
   color: var(--accent);
   background: var(--accent-soft);
   position: relative;

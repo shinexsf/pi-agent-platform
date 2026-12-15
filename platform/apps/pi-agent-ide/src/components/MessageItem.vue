@@ -476,7 +476,30 @@ function toolIcon(name: string): string {
           <span class="tool-icon" v-html="toolIcon(tc.name)"></span>
           <span class="tool-name">{{ tc.name }}</span>
           <span class="tool-call-id">({{ tc.id.slice(0, 8) }})</span>
-          <span class="tool-status" :class="toolStatus(tc).cls">{{ toolStatus(tc).label }}</span>
+          <span
+            v-if="toolStatus(tc).cls === 'status-running'"
+            class="tool-status status-running"
+            :title="toolStatus(tc).label"
+            :aria-label="toolStatus(tc).label"
+          >
+            <span class="tool-spinner" />
+          </span>
+          <span
+            v-else-if="toolStatus(tc).cls === 'status-error'"
+            class="tool-status status-error"
+            :title="toolStatus(tc).label"
+            :aria-label="toolStatus(tc).label"
+          >
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 4.2 2.7 18a2 2 0 0 0 1.75 3h15.1a2 2 0 0 0 1.75-3L13.7 4.2a2 2 0 0 0-3.4 0Z" /><path d="M12 9v4M12 17h.01" /></svg>
+          </span>
+          <span
+            v-else
+            class="tool-status status-completed"
+            :title="toolStatus(tc).label"
+            :aria-label="toolStatus(tc).label"
+          >
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4.3 4.3L19 6.7" /></svg>
+          </span>
         </div>
 
         <!-- Args -->
@@ -896,14 +919,41 @@ function toolIcon(name: string): string {
 
 .tool-status {
   margin-left: auto;
-  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
 }
 
-/* 状态文字用 *-text 变量（亮色下 700-900 阶，暗色下 300-500 阶），
- * 满足 WCAG AA。500 阶 hue 在浅色卡背景上只有 2~3:1 不可读。 */
-.tool-status.status-completed { color: var(--tool-done-text); }
+.tool-spinner {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1.6px solid color-mix(in srgb, var(--tool-running-text) 25%, transparent);
+  border-top-color: var(--tool-running-text);
+  animation: tool-spin 0.7s linear infinite;
+}
+
+@keyframes tool-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.tool-status.status-completed {
+  color: var(--text-secondary);
+  opacity: 0.55;
+}
 .tool-status.status-running { color: var(--tool-running-text); }
 .tool-status.status-error { color: var(--tool-error-text); }
+
+@media (prefers-reduced-motion: reduce) {
+  .tool-spinner {
+    animation-duration: 1.8s;
+  }
+}
 
 .tool-args {
   margin-top: 2px;
