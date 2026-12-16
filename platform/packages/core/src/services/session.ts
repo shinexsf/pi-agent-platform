@@ -497,6 +497,8 @@ export class Session {
   deliver(event: WorkerEvent): void {
     if (this.disposed) return;
     this.trackRunState(event);
+    // 所有订阅者共享同一个 event 对象引用（投影器用 WeakMap 按引用做幂等缓存；
+    // 不要在 fanout 时 clone，否则共享投影器会被重复推进状态，产生不同 messageId）。
     for (const slot of this.listeners.keys()) {
       slot.queue.push(event);
       if (slot.queue.length > SUBSCRIBER_QUEUE_LIMIT) {

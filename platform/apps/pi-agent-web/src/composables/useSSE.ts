@@ -155,6 +155,9 @@ export function useSSE(options: UseSSEOptions) {
   const liveIdAlias = new Map<string, string>()
   const claimedHistoryIds = new Set<string>()
   let lastHistoryLoadAt = 0
+  /** loadHistory 并发保护：旧请求晚到不得覆盖已经应用的新快照。 */
+  let historyLoadSeq = 0
+  let appliedHistoryLoadSeq = 0
   /** 实时 delta 递增序号：历史对账时据此判断哪些实时消息在拉取期间有新进展。 */
   let liveDeltaSeq = 0
 
@@ -281,15 +284,18 @@ export function useSSE(options: UseSSEOptions) {
       }
     }
 
-    // 2) 直接按 id 命中：角色必须一致。极端情况下 id 撞车 + 角色不同，绝不覆盖
-    //    原消息（否则 user 气泡会变成 assistant 内容），给这个 delta 造新 id。
+    // 2) 直接按 id 命中：也必须通过兼容性校验（角色 + content/thinking 前缀 +
+    //    toolCall id 集合）。极端情况下 orphan id 被复用或投影器状态异常时，
+    //    同角色但内容不兼容的 delta 不能静默覆盖已有消息，而是另造新 id 建消息。
     if (!existing) {
       const direct = messages.value.find((m) => m.id === delta.messageId)
-      if (direct && direct.role === delta.role) {
-        targetId = delta.messageId
-        existing = direct
-      } else if (direct) {
-        targetId = `${delta.messageId}~${++liveDeltaSeq}`
+      if (direct) {
+        if (isCompatibleDelta(direct, delta)) {
+          targetId = delta.messageId
+          existing = direct
+        } else {
+          targetId = `${delta.messageId}~${++liveDeltaSeq}`
+        }
       }
     }
 
@@ -920,8 +926,13 @@ export function useSSE(options: UseSSEOptions) {
   async function loadHistory() {
     try {
       const startSeq = liveDeltaSeq
+      const loadSeq = ++historyLoadSeq
       const data = await fetchMessagePage()
       if (!data) return
+      // 并发加载时以最后**已应用**的快照为准：如果更晚发起的请求已经先应用，
+      // 这个较早请求的响应直接丢弃；如果更晚请求失败未应用，则仍允许本响应落地。
+      if (loadSeq <= appliedHistoryLoadSeq) return
+      appliedHistoryLoadSeq = loadSeq
       historyHasMore.value = data.hasMore === true
       historyCursor.value = typeof data.nextBefore === 'number' ? data.nextBefore : null
       // Merge standalone toolResult messages into their parent assistant's

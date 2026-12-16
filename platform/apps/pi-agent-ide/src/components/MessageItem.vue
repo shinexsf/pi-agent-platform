@@ -106,17 +106,6 @@ const showThinkingExpanded = computed(
   () => thinkingExpanded.value || (isStreaming.value && !thinkingPinned.value),
 )
 
-/**
- * Single-line thinking (no newline) renders directly without any collapse
- * affordance — no point in folding a one-line block into a one-line block.
- * Only multi-line thinking gets the click-to-collapse preview.
- */
-const thinkingIsMultiLine = computed(() => {
-  const t = (props.message.thinking ?? '').trim()
-  if (!t) return false
-  return t.split('\n').filter((l) => l.trim().length > 0).length > 1
-})
-
 function isToolResultExpanded(tcId: string): boolean {
   return isStreaming.value || toolResultExpanded.value.has(tcId)
 }
@@ -440,28 +429,20 @@ function toolIcon(name: string): string {
     <!-- Hover Copy button (top-right) -->
     <button v-show="showCopyBtn" class="message-copy-btn" type="button" @click="copyMessage">Copy</button>
 
-    <!-- Thinking：单行直接完整渲染（不折叠，省一个无意义的交互）；
-          多行才走折叠预览 + click 切换；流式时强制展开。 -->
+    <!-- Thinking：统一一行预览 + 点击展开/收起（长单行也折）。 -->
     <div v-if="message.thinking" class="thinking-area">
-      <template v-if="thinkingIsMultiLine">
-        <div
-          v-if="!showThinkingExpanded"
-          class="thinking-preview"
-          @click="toggleThinking"
-        >Thinking: {{ firstNonEmptyLine(message.thinking) }}<span class="thinking-collapsed-suffix">...(collapsed)</span></div>
-        <div
-          v-else
-          class="thinking-expanded"
-          @click="toggleThinking"
-        >
-          <MarkdownView :source="'Thinking: ' + message.thinking" class="message-thinking" />
-        </div>
-      </template>
-      <MarkdownView
+      <div
+        v-if="!showThinkingExpanded"
+        class="thinking-preview"
+        @click="toggleThinking"
+      >Thinking: {{ firstNonEmptyLine(message.thinking) }}<span class="thinking-collapsed-suffix">...(collapsed)</span></div>
+      <div
         v-else
-        :source="'Thinking: ' + message.thinking"
-        class="message-thinking"
-      />
+        class="thinking-expanded"
+        @click="toggleThinking"
+      >
+        <MarkdownView :source="'Thinking: ' + message.thinking" class="message-thinking" />
+      </div>
     </div>
 
     <!-- 主体内容：始终完整展示 -->

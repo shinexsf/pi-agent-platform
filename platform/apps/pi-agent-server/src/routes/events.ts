@@ -106,6 +106,9 @@ export function createEventsRouter() {
       });
 
       // 会话级投影器：第一个订阅者创建，最后一个退出时释放（spec: event-projection-package）。
+      // 同一 session 的多条 SSE 连接共享同一个投影器实例；Session.deliver() 会把
+      // 同一个 WorkerEvent 对象引用交给每个订阅者，投影器按事件引用做幂等缓存
+      // （见 createSessionProjector），所以每条连接拿到的是同一套 messageId。
       const projector = acquireProjector(sessionId);
 
       const unsubscribe = session.subscribe(
@@ -147,6 +150,7 @@ export function createEventsRouter() {
           }
           // 其余事件走投影：pi 原生事件 → 客户端 DTO（含改名、累积文本、用量、时长）。
           // not-projected 的（turn_start / entry_appended / …）对 UI 无意义，直接丢。
+          // 投影器对同一事件对象幂等：多条 SSE 连接重复调用不会重复推进消息状态。
           const projected = projector.project(event);
           if (!projected) return;
           void stream.writeSSE({

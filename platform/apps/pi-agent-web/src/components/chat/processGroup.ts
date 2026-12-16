@@ -12,6 +12,10 @@
  * 组的 live 状态：只有当前位于列表末尾、且整个 run 仍在进行时才保持展开（输出中
  * 不折叠）；一旦后面出现了 assistant 正文（closed）或 run 结束，就变成可折叠的
  * 摘要条（由 ProcessGroup 自动收起，用户点开则 pin 住）。
+ *
+ * 纯 Thinking 组（pending 里只有 thinking、没有任何 toolCalls）仍会成组，但
+ * ProcessGroup 对这种组不渲染摘要/运行条，直接内联展示 Thinking 块（块内仍按
+ * 流式展开、结束后一行预览的规则折叠）。
  */
 
 import type { MessageDTO } from '@pi-agent-platform/shared-types'

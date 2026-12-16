@@ -205,8 +205,20 @@ export function createSessionProjector(): SessionProjector {
     };
   };
 
-  return {
-    project(event: WorkerEvent): ProjectedEvent | null {
+  // 每个 session 的多个 SSE 订阅者共享同一个投影器实例，而入口层会为每条订阅
+  // 各调用一次 `project(event)`（`Session.deliver()` 把**同一个事件对象引用**推进
+  // 每个订阅者的队列）。投影器对 `message_start/message_end` 是有状态的：重复
+  // project 同一个事件会让 messageCounter 多跳一次、`currentMessageId` 被覆盖，
+  // 不同订阅者收到不同 messageId（甚至 orphan `msg-<tag>-0`），客户端就会重复
+  // 建气泡 / 把同一条 assistant 拆成两条。
+  //
+  // 因此 `project` 以事件对象引用为键做幂等缓存（包括 null）：同一事件无论被
+  // 多少订阅者处理，状态只推进一次，所有连接拿到同一份 ProjectedEvent。
+  // ⚠️ 契约：依赖 Session.deliver() 保持引用共享、不 clone 事件；若未来扇出层
+  // 会复制 WorkerEvent，需要改成 per-session 单订阅 hub，不能只靠这个缓存。
+  const projectionCache = new WeakMap<WorkerEvent, ProjectedEvent | null>();
+
+  const projectEvent = (event: WorkerEvent): ProjectedEvent | null => {
       const name = event.event;
       const raw = (event.data ?? {}) as RawEvent;
 
@@ -381,6 +393,14 @@ export function createSessionProjector(): SessionProjector {
         default:
           return null;
       }
+  };
+
+  return {
+    project(event: WorkerEvent): ProjectedEvent | null {
+      if (projectionCache.has(event)) return projectionCache.get(event) ?? null;
+      const projected = projectEvent(event);
+      projectionCache.set(event, projected);
+      return projected;
     },
 
     dispose(): void {

@@ -4,6 +4,8 @@
   - live：当前 run 末尾的过程组，展开显示 thinking + tool 卡片，顶部显示转圈与实时计数
   - settled：折成一行摘要（轮数 / 成功 / 失败 / 耗时），点击展开；展开后 pin 住，
     不会被后续更新自动收起
+  - 纯 Thinking 组（没有任何 toolCall）：不渲染摘要头/运行条、不做整组折叠，
+    直接把 Thinking 块内联展示（流式展开、结束后一行预览，仍可单块点击展开）
   - 所有块始终保持挂载（用 grid 0fr/1fr 折叠），tool 卡片本地展开状态不会丢
 -->
 <script setup lang="ts">
@@ -20,22 +22,18 @@ const props = defineProps<{
 }>()
 
 const pinnedExpanded = ref(false)
-const expanded = computed(() => props.live || pinnedExpanded.value)
+const hasTools = computed(() => props.blocks.some((b) => b.type === 'tool'))
+// 无工具的纯 Thinking 组没有摘要头，因此恒展开（内容靠 Thinking 单块状态控制）。
+const expanded = computed(() => !hasTools.value || props.live || pinnedExpanded.value)
 
 function toggle() {
   if (props.live) return
   pinnedExpanded.value = !pinnedExpanded.value
 }
 
-// Thinking 块默认折成一行（与 MessageItem 一致），点击单独展开/收起；
-// 展开过程组时以工具卡片为主，不让大段思考内容把卡片挤下去。
-const expandedThinking = ref(new Set<string>())
-
-function thinkingIsMultiLine(text: string): boolean {
-  const t = text.trim()
-  if (!t) return false
-  return t.split('\n').filter((l) => l.trim().length > 0).length > 1
-}
+// Thinking 块：流式输出时默认展开全文，输出结束后自动折成一行；
+// 用户手动点过之后以用户选择为准（pinned）。展开过程组时以工具卡片为主。
+const thinkingOverrides = ref(new Map<string, boolean>())
 
 function firstNonEmptyLine(text: string): string {
   const lines = text.replace(/^\s+|\s+$/g, '').split('\n')
@@ -45,15 +43,15 @@ function firstNonEmptyLine(text: string): string {
   return ''
 }
 
-function isThinkingExpanded(key: string): boolean {
-  return expandedThinking.value.has(key)
+function isThinkingExpanded(key: string, streaming: boolean): boolean {
+  const override = thinkingOverrides.value.get(key)
+  return override !== undefined ? override : streaming
 }
 
-function toggleThinking(key: string) {
-  const next = new Set(expandedThinking.value)
-  if (next.has(key)) next.delete(key)
-  else next.add(key)
-  expandedThinking.value = next
+function toggleThinking(key: string, streaming: boolean) {
+  const next = new Map(thinkingOverrides.value)
+  next.set(key, !isThinkingExpanded(key, streaming))
+  thinkingOverrides.value = next
 }
 
 type ToolBlock = Extract<ProcessBlock, { type: 'tool' }>
@@ -98,8 +96,9 @@ const durationLabel = computed(() => {
 </script>
 
 <template>
-  <div class="process-group" :class="{ 'is-live': live }">
-    <div v-if="live" class="pg-running">
+  <div class="process-group" :class="{ 'is-live': live, 'is-thinking-only': !hasTools }">
+    <template v-if="hasTools">
+      <div v-if="live" class="pg-running">
       <span class="pg-spinner" role="status" aria-label="running" />
       <span class="pg-live">正在执行</span>
       <span class="pg-sep" />
@@ -217,32 +216,31 @@ const durationLabel = computed(() => {
           <path d="M6 9l6 6 6-6" />
         </svg>
       </span>
-    </button>
+      </button>
+    </template>
 
     <div class="pg-collapse" :class="{ open: expanded }">
       <div class="pg-collapse-inner">
         <div class="pg-body">
           <template v-for="b in resolvedBlocks" :key="b.key">
             <div v-if="b.type === 'thinking'" class="pg-thinking">
-              <template v-if="thinkingIsMultiLine(b.text)">
-                <div
-                  v-if="!isThinkingExpanded(b.key)"
-                  class="pg-thinking-preview"
-                  title="点击展开 Thinking"
-                  @click="toggleThinking(b.key)"
-                >
-                  Thinking: {{ firstNonEmptyLine(b.text) }}<span class="pg-thinking-suffix">...(collapsed)</span>
-                </div>
-                <div
-                  v-else
-                  class="pg-thinking-expanded"
-                  title="点击收起 Thinking"
-                  @click="toggleThinking(b.key)"
-                >
-                  <MarkdownView :source="'Thinking: ' + b.text" class="pg-thinking-md" />
-                </div>
-              </template>
-              <MarkdownView v-else :source="'Thinking: ' + b.text" class="pg-thinking-md" />
+              <div
+                v-if="!isThinkingExpanded(b.key, b.streaming)"
+                class="pg-thinking-preview"
+                title="点击展开 Thinking"
+                @click="toggleThinking(b.key, b.streaming)"
+              >
+                <span class="pg-thinking-preview-text">Thinking: {{ firstNonEmptyLine(b.text) }}</span>
+                <span class="pg-thinking-suffix">...(collapsed)</span>
+              </div>
+              <div
+                v-else
+                class="pg-thinking-expanded"
+                title="点击收起 Thinking"
+                @click="toggleThinking(b.key, b.streaming)"
+              >
+                <MarkdownView :source="'Thinking: ' + b.text" class="pg-thinking-md" />
+              </div>
             </div>
             <template v-else>
               <PluginToolCard
@@ -420,6 +418,14 @@ const durationLabel = computed(() => {
   padding: 2px 8px 4px;
 }
 
+/* 纯 Thinking 组没有头部，让首块和消息正文左缘对齐 */
+.is-thinking-only .pg-body {
+  padding-top: 0;
+}
+.is-thinking-only .pg-thinking:last-child {
+  margin-bottom: 4px;
+}
+
 .pg-thinking {
   border-left: 2px solid var(--border-strong);
   padding: 2px 0 2px 10px;
@@ -439,15 +445,24 @@ const durationLabel = computed(() => {
 }
 
 .pg-thinking-preview {
+  display: flex;
+  align-items: baseline;
+  gap: 2px;
   color: var(--text-tertiary);
   font-size: 12.5px;
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
   cursor: pointer;
   user-select: none;
 }
+.pg-thinking-preview-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .pg-thinking-suffix {
+  flex-shrink: 0;
   color: var(--accent);
   text-decoration: underline;
   text-decoration-color: var(--accent);
