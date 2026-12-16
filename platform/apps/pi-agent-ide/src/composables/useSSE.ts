@@ -143,6 +143,7 @@ export function useSSE(options: UseSSEOptions) {
   let historyLoadSeq = 0
   let appliedHistoryLoadSeq = 0
   let liveDeltaSeq = 0
+  let unresolvedToolResyncTimer: ReturnType<typeof setTimeout> | null = null
 
   // toolCallId → 最终结果缓存（防止 message_update / loadHistory 覆盖已到的 result）
   interface ToolResultCacheEntry {
@@ -174,7 +175,15 @@ export function useSSE(options: UseSSEOptions) {
     if (a.role === 'assistant') {
       const aIds = toolCallIdSignature(a)
       const bIds = toolCallIdSignature(b)
-      if (aIds || bIds) return aIds === bIds
+      if (aIds || bIds) {
+        if (!aIds || !bIds) return false
+        if (aIds === bIds) return true
+        const aArr = (a.toolCalls ?? []).map((t) => t.id)
+        const bArr = (b.toolCalls ?? []).map((t) => t.id)
+        const aSet = new Set(aArr)
+        const bSet = new Set(bArr)
+        return aArr.every((id) => bSet.has(id)) || bArr.every((id) => aSet.has(id))
+      }
       const ac = a.content ?? ''
       const bc = b.content ?? ''
       if (ac === bc) return ac.length > 0 || (a.errorMessage ?? '') === (b.errorMessage ?? '')
@@ -197,10 +206,21 @@ export function useSSE(options: UseSSEOptions) {
       const et = existing.thinking ?? ''
       const dt = delta.thinking ?? ''
       if (et && dt && !(et.startsWith(dt) || dt.startsWith(et))) return false
-      const eIds = toolCallIdSignature(existing)
-      const dIds = (delta.toolCalls ?? []).map((t) => t.id).sort().join(',')
-      if (eIds && dIds && eIds !== dIds) return false
-      if (eIds && !dIds && (delta.content !== undefined || delta.thinking !== undefined)) return false
+      // toolCalls 是累积快照：并行工具调用流式期间 id 集合会逐步增长，不能要求
+      // 严格相等（否则同一条消息被误判撞车、不断造新 id → 工具卡重复/永久 loading）。
+      // 只要一方是另一方的子集就是同一条消息；完全不相交才是真冲突。
+      const eArr = (existing.toolCalls ?? []).map((t) => t.id)
+      const dArr = (delta.toolCalls ?? []).map((t) => t.id)
+      if (eArr.length > 0 && dArr.length > 0) {
+        const eSet = new Set(eArr)
+        const dSet = new Set(dArr)
+        const eSubD = eArr.every((id) => dSet.has(id))
+        const dSubE = dArr.every((id) => eSet.has(id))
+        if (!eSubD && !dSubE) return false
+      }
+      if (eArr.length > 0 && dArr.length === 0 && ((delta.content ?? '') !== '' || (delta.thinking ?? '') !== '')) {
+        return false
+      }
       return true
     }
     return true
@@ -257,6 +277,7 @@ export function useSSE(options: UseSSEOptions) {
 
     // 2) 直接按 id 命中：同样校验角色 + content/thinking 前缀 + toolCall id 集合；
     //    不兼容时另造新 id，绝不静默覆盖已有消息。
+    let collidedWithDirect = false
     if (!existing) {
       const direct = messages.value.find((m) => m.id === delta.messageId)
       if (direct) {
@@ -265,6 +286,7 @@ export function useSSE(options: UseSSEOptions) {
           existing = direct
         } else {
           targetId = `${delta.messageId}~${++liveDeltaSeq}`
+          collidedWithDirect = true
         }
       }
     }
@@ -294,6 +316,8 @@ export function useSSE(options: UseSSEOptions) {
       if (delta.toolName) existing.toolName = delta.toolName
       ;(existing as any).__liveTouched = ++liveDeltaSeq
     } else {
+      // 进入下一条 assistant 消息时仍有上一步未回填结果的 toolCall，延迟从历史补齐
+      const shouldHealUnresolvedToolCalls = delta.role === 'assistant' && hasUnresolvedToolCalls()
       const msg: MessageDTO = {
         id: targetId,
         parentId: delta.parentId,
@@ -311,7 +335,9 @@ export function useSSE(options: UseSSEOptions) {
       }
       hydrateToolCallsFromCache(msg)
       ;(msg as any).__liveTouched = ++liveDeltaSeq
+      if (collidedWithDirect) liveIdAlias.set(delta.messageId, msg.id)
       messages.value.push(msg)
+      if (shouldHealUnresolvedToolCalls) scheduleUnresolvedToolResync()
     }
   }
 
@@ -359,6 +385,14 @@ export function useSSE(options: UseSSEOptions) {
     return false
   }
 
+  function scheduleUnresolvedToolResync() {
+    if (unresolvedToolResyncTimer) return
+    unresolvedToolResyncTimer = setTimeout(() => {
+      unresolvedToolResyncTimer = null
+      if (hasUnresolvedToolCalls()) void resyncNewest()
+    }, 300)
+  }
+
   /** Merge a tool result into its card by toolCallId (immediate `tool_result` event). */
   function applyToolResultToCall(
     toolCallId: string,
@@ -370,13 +404,13 @@ export function useSSE(options: UseSSEOptions) {
     if (typeof patch.isError === 'boolean') next.isError = patch.isError
     if (typeof patch.durationMs === 'number') next.durationMs = patch.durationMs
     toolResultCache.set(toolCallId, next)
+    // 更新所有携带该 toolCallId 的消息副本，避免漏掉重复副本后永久 loading。
     for (const msg of messages.value) {
       const tc = msg.toolCalls?.find((t) => t.id === toolCallId)
       if (!tc) continue
       if (typeof next.result === 'string') tc.result = next.result
       if (typeof next.isError === 'boolean') tc.isError = next.isError
       if (typeof next.durationMs === 'number') tc.durationMs = next.durationMs
-      return
     }
   }
 

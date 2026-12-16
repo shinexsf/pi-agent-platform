@@ -160,6 +160,8 @@ export function useSSE(options: UseSSEOptions) {
   let appliedHistoryLoadSeq = 0
   /** 实时 delta 递增序号：历史对账时据此判断哪些实时消息在拉取期间有新进展。 */
   let liveDeltaSeq = 0
+  /** 新 assistant 消息开始时发现上一步 toolCall 仍未完成时的补偿 resync 定时器。 */
+  let unresolvedToolResyncTimer: ReturnType<typeof setTimeout> | null = null
 
   // ── Tool result 缓存（toolCallId → 最终结果） ──
   // tool_result / toolResult message_end 到达时先写这里，再回填到消息的 toolCall。
@@ -195,7 +197,16 @@ export function useSSE(options: UseSSEOptions) {
     if (a.role === 'assistant') {
       const aIds = toolCallIdSignature(a)
       const bIds = toolCallIdSignature(b)
-      if (aIds || bIds) return aIds === bIds
+      if (aIds || bIds) {
+        if (!aIds || !bIds) return false
+        if (aIds === bIds) return true
+        // 流式快照的 toolCalls 会逐步增长：历史完整版 vs 实时半成品允许子集关系。
+        const aArr = (a.toolCalls ?? []).map((t) => t.id)
+        const bArr = (b.toolCalls ?? []).map((t) => t.id)
+        const aSet = new Set(aArr)
+        const bSet = new Set(bArr)
+        return aArr.every((id) => bSet.has(id)) || bArr.every((id) => aSet.has(id))
+      }
       const ac = a.content ?? ''
       const bc = b.content ?? ''
       if (ac === bc) return ac.length > 0 || (a.errorMessage ?? '') === (b.errorMessage ?? '')
@@ -209,7 +220,8 @@ export function useSSE(options: UseSSEOptions) {
   /**
    * alias 指向的历史消息是否真的就是这条 delta 的那条消息（防止上一代投影器
    * 复用 `msg-N` 时，把新消息的 delta 写进另一个角色的历史消息）。
-   * content/thinking 都是累积快照，允许前缀关系；toolCalls 只比 id 集合。
+   * content/thinking 都是累积快照，允许前缀关系；toolCalls 比 id 集合的兼容性
+   * （允许子集/超集，因为并行工具调用流式期间集合会逐步增长）。
    */
   function isCompatibleDelta(existing: MessageDTO, delta: MessageDeltaDTO): boolean {
     if (existing.role !== delta.role) return false
@@ -223,12 +235,25 @@ export function useSSE(options: UseSSEOptions) {
       const et = existing.thinking ?? ''
       const dt = delta.thinking ?? ''
       if (et && dt && !(et.startsWith(dt) || dt.startsWith(et))) return false
-      const eIds = toolCallIdSignature(existing)
-      const dIds = (delta.toolCalls ?? []).map((t) => t.id).sort().join(',')
-      if (eIds && dIds && eIds !== dIds) return false
-      // 已有 toolCalls 的消息，后续快照不应丢掉 toolCalls（否则是另一条
-      // assistant 消息恰好撞到了这个 id）。
-      if (eIds && !dIds && (delta.content !== undefined || delta.thinking !== undefined)) return false
+      // toolCalls 是累积快照：并行工具调用流式期间 id 集合会**逐步增长**
+      // （[id1] → [id1,id2] → …），绝不能要求严格相等，否则后续 update 会被误判
+      // 为撞车、给同一条消息不断造新 id（表现为工具卡重复且部分永久 loading）。
+      // 只要两个集合有一方是另一方的子集，就认为仍是同一条消息；完全不相交
+      // （例如 [id1] vs [id2]）才是真的 id 冲突。
+      const eArr = (existing.toolCalls ?? []).map((t) => t.id)
+      const dArr = (delta.toolCalls ?? []).map((t) => t.id)
+      if (eArr.length > 0 && dArr.length > 0) {
+        const eSet = new Set(eArr)
+        const dSet = new Set(dArr)
+        const eSubD = eArr.every((id) => dSet.has(id))
+        const dSubE = dArr.every((id) => eSet.has(id))
+        if (!eSubD && !dSubE) return false
+      }
+      // 已有 toolCalls 的消息，后续快照不应丢掉 toolCalls 却带着正文/思考
+      // （那说明是另一条 assistant 消息恰好撞到了这个 id）。
+      if (eArr.length > 0 && dArr.length === 0 && ((delta.content ?? '') !== '' || (delta.thinking ?? '') !== '')) {
+        return false
+      }
       return true
     }
     return true
@@ -287,6 +312,7 @@ export function useSSE(options: UseSSEOptions) {
     // 2) 直接按 id 命中：也必须通过兼容性校验（角色 + content/thinking 前缀 +
     //    toolCall id 集合）。极端情况下 orphan id 被复用或投影器状态异常时，
     //    同角色但内容不兼容的 delta 不能静默覆盖已有消息，而是另造新 id 建消息。
+    let collidedWithDirect = false
     if (!existing) {
       const direct = messages.value.find((m) => m.id === delta.messageId)
       if (direct) {
@@ -295,6 +321,7 @@ export function useSSE(options: UseSSEOptions) {
           existing = direct
         } else {
           targetId = `${delta.messageId}~${++liveDeltaSeq}`
+          collidedWithDirect = true
         }
       }
     }
@@ -331,6 +358,10 @@ export function useSSE(options: UseSSEOptions) {
       if (typeof delta.durationMs === 'number') existing.durationMs = delta.durationMs
       ;(existing as any).__liveTouched = ++liveDeltaSeq
     } else {
+      // 进入下一条 assistant 消息时，上一步的 toolCall 本应已经完成。如果此时仍有
+      // 未回填结果的 toolCall（例如 SSE 断开/重连窗口内丢了 tool_result 事件），
+      // 稍后从历史补一次，避免长任务中卡片一直停在 loading 直到整轮结束才自愈。
+      const shouldHealUnresolvedToolCalls = delta.role === 'assistant' && hasUnresolvedToolCalls()
       const msg: MessageDTO = {
         id: targetId,
         parentId: delta.parentId,
@@ -350,7 +381,11 @@ export function useSSE(options: UseSSEOptions) {
       }
       hydrateToolCallsFromCache(msg)
       ;(msg as any).__liveTouched = ++liveDeltaSeq
+      // 真冲突（角色不同/工具集合不相交）时记住 origin id → 新 id 的映射，
+      // 否则后续同一 delta.messageId 的快照会继续判定撞车、无限造新消息。
+      if (collidedWithDirect) liveIdAlias.set(delta.messageId, msg.id)
       messages.value.push(msg)
+      if (shouldHealUnresolvedToolCalls) scheduleUnresolvedToolResync()
     }
   }
 
@@ -400,6 +435,15 @@ export function useSSE(options: UseSSEOptions) {
     return false
   }
 
+  /** 延迟一小段时间再检查：给并行的 toolResult 消息帧一个先到的机会，避免多余拉历史。 */
+  function scheduleUnresolvedToolResync() {
+    if (unresolvedToolResyncTimer) return
+    unresolvedToolResyncTimer = setTimeout(() => {
+      unresolvedToolResyncTimer = null
+      if (hasUnresolvedToolCalls()) void resyncNewest()
+    }, 300)
+  }
+
   /**
    * Merge a tool result into its card by toolCallId.
    *
@@ -418,13 +462,14 @@ export function useSSE(options: UseSSEOptions) {
     if (typeof patch.isError === 'boolean') next.isError = patch.isError
     if (typeof patch.durationMs === 'number') next.durationMs = patch.durationMs
     toolResultCache.set(toolCallId, next)
+    // 更新所有携带该 toolCallId 的消息副本（不要命中第一条就 return：
+    // 历史/实时对账极端情况下可能有重复副本，漏掉任何一条都会永久 loading）。
     for (const msg of messages.value) {
       const tc = msg.toolCalls?.find((t) => t.id === toolCallId)
       if (!tc) continue
       if (typeof next.result === 'string') tc.result = next.result
       if (typeof next.isError === 'boolean') tc.isError = next.isError
       if (typeof next.durationMs === 'number') tc.durationMs = next.durationMs
-      return
     }
   }
 
