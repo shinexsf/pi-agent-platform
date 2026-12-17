@@ -12,7 +12,7 @@
 - **dev 态零侵入**：仍可 `pnpm dev:server` 跑，原有开发流不变
 - **数据跟代码分离**：`~/.pi/server/` 装数据，升级只动 npm 全局包目录
 - **零基础设施依赖（除一个私有 registry）**：不用 Docker、不上公开 npm registry、不用 PM2 / systemd；
-  但**分发依赖一台内网 verdaccio**（只承载 `@shinexsf` 这个 scope，是唯一单点）
+  但**分发依赖一台自建 verdaccio**（云服务器 · WireGuard 内网 `10.10.1.1:4873`，承载 `@shinexsf` / `@open-wxa` 等内部 scope，是唯一单点）
 
 ## 打包产物
 
@@ -137,16 +137,15 @@ native binding 加载、运行期 `import.meta.url` 锚点是否指向正确目�
 **dist-tag**：所有版本都带 `-alpha`，npm 默认不会把它们当 `latest` 解析，因此发布固定 `--tag alpha`，
 并且**发布后同步 `latest`** —— 否则 `npm i -g @shinexsf/pi-server` 会静默装到旧版。
 
-**分发拓扑**（地址因客户端所处网络而异，这是实测结论）：
+**分发拓扑**（私有 registry 在云服务器 `10.10.1.1`，只走 WireGuard 内网、无 HTTPS）：
 
 | 客户端 | registry 地址 | 原因 |
 |---|---|---|
-| WSL（与 registry 同机） | `127.0.0.1:4873` | mirrored 网络下 localhost 直达 Windows 栈 |
-| wslc 测试容器 | `10.10.1.2:4873`（备选 `172.26.224.1`） | 容器**不能**用宿主 LAN IP：wslc 那层也持有同一 IP，包被它自己接走（0ms RST） |
-| 其他物理机 | 宿主 LAN IP | — |
+| 开发机（WireGuard 内网） | `http://10.10.1.1:4873` | 统一地址，不区分客户端所在机器 |
+| wslc 测试容器 | `http://10.10.1.1:4873` | 容器需具备到 `10.10.1.1` 的路由；否则用 `PACKTEST_REGISTRY_HOSTS` 覆盖 |
 
-**客户端只把 `@shinexsf` 指到私有源**；registry 不配 uplinks，因此它永远收不到第三方请求，
-也就没有缓存/穿透问题，代价是它是唯一单点（`storage/.verdaccio-db.json` 里的 secret 必须与存储一起备份，
+**客户端只把内部 scope 指到私有源**（第三方包走公网）；私有 scope 规则不配置 uplink 代理，
+不会回公网查找。代价是它是唯一单点（服务器数据必须定期备份，
 否则所有客户端 token 失效）。
 
 **升级要有回滚材料**：每次发布保留 tgz 与 sha256 归档；装新包前先卸旧包名——
