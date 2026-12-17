@@ -27,7 +27,7 @@
     "@pi-agent-platform/plugin-types": "workspace:*",
     "@pi-agent-platform/sdk-integration": "workspace:*",
     "@pi-agent-platform/shared-types": "workspace:*",
-    "better-sqlite3": "^11.5.0",
+    "better-sqlite3": "^13.2.0",
     "drizzle-orm": "^0.36.0",
     "hono": "^4.6.0",
     "pino": "^9.5.0"

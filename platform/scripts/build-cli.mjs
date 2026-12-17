@@ -4,10 +4,16 @@
  * `packages/cli/dist/`, then run `pnpm pack` to produce the installable tarball.
  *
  * better-sqlite3 is NOT bundled into the tarball. It is declared as a
- * runtime dependency of `pi-server`, so `npm install -g` triggers its standard
- * `install` hook (prebuild-install || node-gyp rebuild). Users on systems
- * without VS Build Tools / prebuild network access will need to resolve that
- * themselves (e.g. install a precompiled binary manually).
+ * runtime dependency of `pi-server`, so `npm install -g` installs it normally.
+ *
+ * Since 13.x it is an N-API addon whose prebuilt binaries ship inside the npm
+ * package (`prebuilds/<platform>-<arch>.node`, 8 combos) and it declares **no
+ * install script** — so installing it needs neither node-gyp (python3 +
+ * build-essential / VS Build Tools) nor network access to GitHub releases,
+ * and `--allow-scripts` is no longer required for it. Older 11.x/12.x builds
+ * resolved prebuilds per Node ABI via `prebuild-install`, which silently fell
+ * back to compiling whenever the running Node's ABI had no published binary
+ * (e.g. Node 24 = ABI 137 on 11.5.0).
  *
  * Steps:
  *   1. compile CLI itself                    (so dist/bin.js etc. exist)
