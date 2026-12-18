@@ -1,0 +1,28 @@
+{
+  "name": "@shinexsf/pi-plugin-types",
+  "version": "0.0.3-alpha.4",
+  "description": "TypeScript contract types for pi-agent-platform plugins (types-only, versioned with @shinexsf/pi-server)",
+  "type": "module",
+  "main": "./dist/index.d.ts",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    "./web": {
+      "types": "./dist/web.d.ts"
+    },
+    ".": {
+      "types": "./dist/index.d.ts"
+    }
+  },
+  "files": [
+    "dist/",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.6.0"
+  }
+}

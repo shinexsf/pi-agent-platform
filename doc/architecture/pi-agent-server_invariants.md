@@ -30,7 +30,7 @@
 ## Session 服务层（2026-09-30 新增）
 
 - **spawn/复活唯一入口 = `SessionRegistry`**（`services/session.ts` 的 `getOrCreate` / `createFromAgent`）
-  - `spawnPlaceholder` / `spawnAndCreate` 是模块私有实现，routes / im-gateway / 插件（含 `admin` 动作）**不得绕过 registry 直接 spawn**
+  - `spawnPlaceholder` / `spawnAndCreate` 是模块私有实现，routes / 插件（含 `admin` 动作）**不得绕过 registry 直接 spawn**
   - 并发首次调用共享同一 inflight promise；失败不缓存
 - **领域状态归 `Session` 对象**（hasRow / model / thinkingLevel / sessionName / systemPrompt / piSessionPath / agentId）
   - `WorkerEntry` 只剩进程事实（child / pid / stderrTail / ready / spawnTime / pendingCalls）
@@ -42,7 +42,7 @@
 - **Session 对象生命周期 = worker 生命周期**
   - 对象在 spawn 前创建；任何 worker exit（'crash' 事件）→ `dispose` → **通知并清空订阅者**（SSE 发 `session_disposed` 关流，客户端重连）
   - 对象从不跨 worker 死亡；持久身份只在 DB 行
-- **核心代码不得 import `im-gateway/`**
+- **核心代码不得 import 渠道插件/渠道实现**
   - session-bridge 时代 3 处反向依赖（routes / prompt-resolver → im-gateway）的教训；`slash-commands` 已上移 `src/` 根且零 channel-types 依赖
 
 依赖方向全景（实线 = import；虚线 = 回调/事件注入，不构成 import 反向）：
@@ -51,7 +51,7 @@
 flowchart TB
     subgraph L1["消费层（只准向下）"]
         R1["routes/sessions · events"]
-        R2["im-gateway（routing / host / ensure-session）"]
+        R2["插件宿主（渠道插件等经宿主面）"]
     end
     subgraph L2["核心服务层"]
         SR["SessionRegistry + Session<br/>services/session.ts"]
@@ -69,7 +69,7 @@ flowchart TB
     style R2 fill:#1a3a1a
 ```
 
-禁止方向（违者 = 动架构）：L2/L3 → L1（核心 import im-gateway）；worker-pool → support；支撑服务 → 消费层。
+禁止方向（违者 = 动架构）：L2/L3 → L1（核心 import 渠道/插件实现）；worker-pool → support；支撑服务 → 消费层。
 
 ## Worker 进程管理
 
@@ -121,23 +121,23 @@ flowchart TB
 | 类别 | 禁现示例 | 现在在哪里 |
 |---|---|---|
 | 渠道表名 | `channels_wechat`, `channels_qq` | **已退役**（IM 不用表） |
-| 渠道字段 | `storage_dir`, `storageDir`, `app_secret`, `appSecret`, `group_openid` | `plugins/channel-{qq,wechat}/` |
+| 渠道字段 | `storage_dir`, `storageDir`, `app_secret`, `appSecret`, `group_openid` | 独立渠道插件仓的 `channel-{qq,wechat}/` |
 | 渠道 SDK | `qq-bot-sdk`, `@wechatbot/wechatbot`, `@tencent-connect/qqbot-connector` | 渠道插件的 `package.json` |
 | 渠道路由字面量 | `"/api/im/wechat"` | 插件路由 `/api/p/im/*`、`/api/p/channel-*/` |
 
 ### 槽位名两空间，装载地址只由服务端生成
 
-- 槽位名 MUST 属于两空间之一：平台空间（闭合枚举 `chat.rail.right`）或插件空间（`<pluginId>.<name>`，`chat` / `__core__` 为保留前缀）
+- 槽位名 MUST 属于两空间之一：平台空间（闭合枚举 `chat.rail.right`）或插件空间（`<key>.<name>`，`key` = 插件 `piServer.key`，`chat` / `__core__` 为保留前缀）
 - 插件空间 MUST 只校验形态：平台 MUST NOT 校验前缀插件是否存在、MUST NOT 要求宿主先声明
 - 插件空间槽位 MUST 进全局 `GET /api/extensions` 的 `surfaces`，每项 MUST 带服务端生成的 `url`
-- 消费方 MUST 用 `url` 装载，MUST NOT 自己拼 `/plugins/<id>/web/<file>.js`（否则规则存两份，平台改路径时坏在别人仓库里）
+- 消费方 MUST 用 `url` 装载，MUST NOT 自己拼 `/plugins/<key>/web/<file>.js`（否则规则存两份，平台改路径时坏在别人仓库里）
 - 宿主 MUST 隔离装载失败（一个提供方崩不连累宿主页），并 MUST 调 `mount` 返回的清理函数
 
 ### web facet 只收编译产物
 
 - 插件 `web/**/*.js` MUST 是**能直接 `import()` 的 ESM**：无裸说明符、无 Node 内建、非 CJS（`plugin check` 递归校验）
 - 源码 MUST 放在插件根的 `web-src/`（或插件目录之外），MUST NOT 放在 `web/`（`web/` 下出现 `.ts` 直接判错）
-- 平台 MUST NOT 替非 bundled 插件编译：bundled 走 `build:plugins`；本机插件走 `build:plugins:local`（作者侧 `build` script）
+- 平台 MUST NOT 替第三方插件编译：官方插件由 bundled-plugins 仓 `scripts/build-plugins.mjs` 编；本机插件由 plugins 仓 `scripts/build-web.mjs` 编（作者侧 build script）
 - 平台 MUST NOT 提供 import map：那会把第三方库版本塞进平台契约
 
 ### 主包 package.json 零 SDK 依赖
@@ -157,7 +157,7 @@ flowchart TB
 - `plugins/channel-slack/` 新增目录（**非 bundle**，本机自用桶）
 - 它的 server facet 提供 `services.provide('channel-slack.channel', factory, { namespace: 'im.channel' })`
 - 可选 `web/` 页面挂在 `/im` 下（`ui.page({ parent: '/im' })`）
-- 平台任何文件（MUST NOT）改动；**新渠道不进入本仓库**（`platform/` 里不许出现第二个渠道实现）
+- 平台任何文件（MUST NOT）改动；**新渠道不进入本仓库**（平台仓根不许出现第二个渠道实现；渠道插件代码在独立插件仓）
 
 ## Debug / 可观测性
 
@@ -244,7 +244,7 @@ flowchart TB
 - **方法分发的唯一依据是注册表**：两端各持一份（worker = 正向表，master = 反向表），不得有第二套 `switch` 或硬编码分支
   - 未注册 → `unknown method: <name>`；插件禁用 → `method disabled: <name>`，两者必须可区分
   - 条目是纯数据，可跨进程传递（`ready` 握手、`GET /api/runtime/methods`）
-- **插件方法强制 `plugin.<pluginId>.<method>` 前缀**，注册时校验；内置方法不得使用 `plugin.` 命名空间
+- **插件方法强制 `<key>.<method>` 前缀**，注册时校验（`source: plugin:<key>`）；内置方法只使用 `__core__.<method>` 命名空间
   - 前缀只做准入与分组，**归属判断一律读 `source` 字段**，不切分字符串
 - **插件不接触裸 IPC**：worker facet 只能通过 `bridge`（`emit` / `registerMethod` / `call`），server facet 只能通过 `host`；封装层负责拼前缀、解前缀、限制可调面（只能调反向表）
 - **正反向信封同形**，只差 `kind`；事件不带 id、不带回执
@@ -261,7 +261,7 @@ flowchart TB
 | session 超时配置粒度（全局 vs per-agent）| ⏸️ 未讨论 |
 | session 超时默认时长（30 分钟？）| ⏸️ 未讨论（IM 网关写死 30min，配置化后续做）|
 | `sessions.status` 字段 | 🟡 废弃（不再更新，保留以兼容老 row）|
-| IM 网关细节（manifest 格式 / 5 个接口定义 / 路由策略）| 详见 `pi-agent-server_im-gateway.md` |
+| IM 网关细节（manifest 格式 / 5 个接口定义 / 路由策略）| 详见 `` |
 | pi TUI 接入方式 | ⏸️ 待定 |
 
 ## 路径处理（新代码必读）
@@ -347,5 +347,6 @@ DB 存的路径是 forward slash 形式。传给 `fs.readFile` / `path.resolve` 
 - **顶层零副作用**：插件模块顶层只允许 `import` 与导出对象；装载器在 `import()` 之后、`init()` 之前断言注册增量为 0，非零即拒绝整个插件
 - **注册即返回 disposer**：每个注册/订阅函数必须返回幂等退订函数，由装载器按插件 id 记账；卸载/重载时统一撤除并断言归零
 - **不执行代码就能判兼容**：`apiVersion` 只在 `package.json`，版本不符的插件任何模块都不会被 `import()`
-- **插件不 import 平台包**：`@pi-agent-platform/plugin-types` 是 types-only，运行期 import 会被 `plugin check` 拒绝
-- **bundled 不进 registry**：随包插件以目录存在生效、以墓碑表达卸载；registry 只记用户插件
+- **插件不 import 平台包**：`@shinexsf/pi-plugin-types` 是 types-only，运行期 import 会被 `plugin check` 拒绝
+- **所有插件都在 registry**：`source` 只分 `npm`（installed.json 台账）/ `local`（plugin add）；平台包不携带任何插件
+- **内部 key 自声明**：`package.json` 的 `piServer.key`（`^[a-z0-9][a-z0-9-]{0,63}$`）必填，统一用于 HTTP 路由前缀 `/api/p/<key>`、`/plugins/<key>/web`、内部方法前缀 `<key>.<method>`、namespace、默认工具名前缀 `<key>__<action>`；同 key 冲突按 registry 顺序先登记先占、后者判 `degraded`，缺/非法 key 也 `degraded`

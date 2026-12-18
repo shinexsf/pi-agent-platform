@@ -12,7 +12,7 @@
 >
 > **给插件作者看的手册**：[插件使用手册](pi-agent-server_plugins-manual.md)（三十秒上手 / facet 签名 / 调试 / 坑）。本文只讲平台侧机制。
 >
-> 代码落点：`packages/plugin-types/`（契约）· `apps/pi-agent-server/src/services/plugins.ts`（registry）· `apps/pi-agent-server/src/routes/plugins.ts` / `plugin-assets.ts`（REST + 静态托管）· `workers/session-worker/src/plugins.ts`（worker/extension facet）· `apps/pi-agent-web/src/components/plugin/`（槽位宿主）· `packages/cli/src/plugin.ts`（安装命令）。
+> 代码落点：`packages/plugin-types/`（契约；发布名 `@shinexsf/pi-plugin-types`）· `packages/core/src/services/plugins.ts`（registry）· `apps/pi-agent-server/src/routes/plugins.ts` / `plugin-assets.ts`（REST + 静态托管）· `packages/core/src/services/plugin-extensions.ts`（运行期装载）· `apps/pi-agent-web/src/plugins/`（web 槽位宿主）· `packages/cli/src/commands/plugin.ts`（安装命令）。
 
 ## 1. 设计边界（为什么长这样）
 
@@ -26,11 +26,11 @@
 
 ## 2. 目录与 manifest
 
-安装目录形如 `~/.pi/server/plugins/<id>/`（`id` = npm 包名，`@scope/name` 会保留子目录）：
+安装目录形如 `~/.pi/server/plugins/<key>/`（`id` = npm 包名，`@scope/name` 会保留子目录）：
 
 ```
 ~/.pi/server/plugins/@probe/hud-demo/
-├── package.json          ← 安装事实与兼容性闸门（`piServer.apiVersion`）
+├── package.json          ← 安装事实与兼容性闸门（`piServer.apiVersion` / `piServer.key`）
 ├── server/index.js       ← facet 1（可选）
 ├── worker/index.js       ← facet 2（可选）
 ├── extension/index.js    ← facet 3（可选）
@@ -43,6 +43,7 @@
   "version": "0.0.1",
   "piServer": {
     "apiVersion": "1",
+    "key": "my-plugin",
     "requires": { "plugins": { "@someone/pi-ext": "^2.0.0" } }
   },
   "peerDependencies": { "@someone/pi-ext": "^2.0.0" }
@@ -80,8 +81,7 @@ export default async ({ bridge }) => ({
 ## 4. 装载流程（启动时快照，会话时下发）
 
 > **v1 已废弃**：registry 的 facet 级开关（`entry.facets`）与 `installedAt` / `version` 字段已删除；
-> registry 现在只有 `{ id, dir, enabled }` + `removed`（墓碑），bundled 插件**不进 registry**（目录存在即生效）。
-> 详见 [插件运行期 v2 · 两个目录](pi-agent-server_plugins-runtime.md#两个目录bundled-与用户插件)。
+> 0.0.3 起所有插件都在 registry（`{ id, dir, enabled }`，`source: npm|local`），没有随包插件/墓碑。
 
 ```
 ~/.pi/server/plugins/registry.json        ← 安装事实（唯一事实源，pi 不参与）
@@ -112,7 +112,7 @@ export default async ({ bridge }) => ({
 ## 5. 通路：双向窄桥（不 flush 会话）
 
 ```
- web facet ──POST /api/sessions/:id/plugins/emit──▶ server ──call('plugin.<id>.emit')──▶ worker facet
+ web facet ──POST /api/sessions/:id/plugins/emit──▶ server ──call('<key>.emit')──▶ worker facet
     ▲                                                    │                            │
     └──────── SSE 事件名 `plugin`（载荷带 pluginId/name/data）◀── 'plugin_event' ◀──┘
 ```
@@ -120,7 +120,7 @@ export default async ({ bridge }) => ({
 - 事件名固定为 **`plugin`**，`pluginId` 在载荷里而不是事件名里 —— 因为 `EventSource` 监听不到任意事件名，浏览器侧要能用**一个**处理器收全部插件
 - 硬上限：单条 > 64 KiB 截断 + 一次 warn；每会话每秒 > 100 条丢弃 + 一次 warn
 - 日志只记 `pluginId` / `name` / 字节数，**不落原始载荷**
-- 下行落到插件**自己注册**的 `plugin.<id>.emit`；插件没注册该方法时返回 `unknown method`（`handled: false`），不是静默成功，也不影响会话
+- 下行落到插件**自己注册**的 `<key>.emit`；插件没注册该方法时返回 `unknown method`（`handled: false`），不是静默成功，也不影响会话
 
 ## 6. 运行期注册（唯一入口）
 
@@ -151,10 +151,10 @@ export function init(host) {
 | 工具卡片 | `session.toolCards` | 会话级 | `web/<entry>.js` 的 `mount` |
 
 - 内置槽位：`chat.rail.right`（轨道按钮 **+ 抽屉面板**，一个槽位 = 一个完整入口）
-- 托管路径：`GET /plugins/<id>/web/<file>`、`GET /plugin-page/<id>/<page>`、`GET /api/p/<id>/*`，**同源**提供
-- scoped id（`@scope/name`）：浏览器侧 `host.api.*` 会把 id 编码成 `%40scope%2Fname`，`/api/p/*` 分发器先按原始 path 前缀匹配、未命中再解码重试（见 changelog 049）；资产路由本就解码
+- 托管路径：`GET /plugins/<key>/web/<file>`、`GET /plugin-page/<key>/<page>`、`GET /api/p/<key>/*`，**同源**提供
+- scoped id（`@scope/name`）：0.0.3 起 HTTP 路由 / 内部方法 / namespace / 默认工具名前缀统一用插件自声明的 `piServer.key`（如 `im` / `admin`），URL 不再 percent-encode；key 冲突装载时先登记先占、后者 degraded
 - 挂载协议：`mount(el, host)` 返回 `dispose`；关闭顺序 **停推数据 → dispose() → 移除 el**
-- 六层查询：`/api/extensions`（全局）· `/api/sessions/:id/extensions`（会话）· `/api/plugins/:id/extensions`（单插件全集，含 `rejected`）· `/plugins/*`（资产）· `/plugin-page/*`（页面）· `/api/p/*`（端点）
+- 六层查询：`/api/extensions`（全局）· `/api/sessions/:id/extensions`（会话）· `/api/plugins/<key>/extensions`（单插件全集，含 `rejected`）· `/plugins/<key>/*`（资产）· `/plugin-page/<key>/*`（页面）· `/api/p/<key>/*`（端点）
 - 主题：只保证白名单 CSS 变量存在于 `el` 祖先链上（`--bg` `--surface` `--fg` `--fg-dim` `--border` `--accent` `--ok` `--warn` `--err`）
 - 失败态：加载/挂载失败 → 该槽位显示「插件加载失败 + 原因」，其余界面不受影响；注册失败进入 `rejected`/`registerError` 并在目录页可见
 
@@ -171,20 +171,20 @@ pi-server plugin remove <id> [--purge]  # 默认只反注册，--purge 才删目
 |---|---|
 | `GET /api/plugins` | 安装事实（status/version/detail/declared/registered）——**不含任何运行期注册项** |
 | `GET /api/plugins/reload` | 手工失效内存快照（registry 文件也会被 `fs.watch` 自动失效） |
-| `GET /api/plugins/:id/extensions` | 单插件的全部注册项 + `rejected` + `registerError` |
+| `GET /api/plugins/<key>/extensions` | 单插件的全部注册项 + `rejected` + `registerError` |
 | `GET /api/extensions` | **全局**注册项聚合（菜单/页面/路由）——web 端菜单唯一入口 |
 | `GET /api/sessions/:id/extensions` | **会话级**注册项（槽位/工具卡片，经闸门过滤） |
 | `GET /api/sessions/:id/plugins` | 会话级解析结果（只含 `enabled` 的） |
 | `POST /api/sessions/:id/plugins/emit` | 浏览器 → 插件（`{ pluginId, name, data }`） |
-| `GET /plugins/<id>/web/<file>` | web facet 静态资产（同源托管，`id` 从 registry 的 `dir` 解析） |
-| `GET /plugin-page/<id>/<page>` | 插件页面入口（SPA 路由，静态一条） |
-| `ANY /api/p/<id>/*` | 插件 HTTP 端点（启动时注册的唯一分发器） |
+| `GET /plugins/<key>/web/<file>` | web facet 静态资产（同源托管，`<key>` 从插件快照反查 `dir`） |
+| `GET /plugin-page/<key>/<page>` | 插件页面入口（SPA 路由，静态一条） |
+| `ANY /api/p/<key>/*` | 插件 HTTP 端点（启动时注册的唯一分发器） |
 
 ## 8. 不变量（改动时别踩）
 
 1. **不碰会话数据流**：插件只能读上下文、挂工具、发事件，**绝不能** flush 会话或改 `messages.jsonl` 形状
 2. **不直连 worker**：浏览器永不知道 worker 存在；唯一入口是 REST + SSE
-3. **不默认安装**：内置 IM 渠道是平台自带（先加载、插件机制遇 manifest 用 id **接管**）；第三方插件一律显式 `install`
+3. **不默认安装**：平台包 0 插件（含 IM 在内都由独立插件包提供）；所有插件一律显式 `pi-server plugin install` / `plugin add` 安装
 4. **插件不拥有数据库表**：要持久化就自己按 `id` 前缀建；平台不提供插件 schema DSL
 5. **不做全局 CSS / 全局事件总线**：样式与状态都收在 `el` 与 `host` 里
 6. **槽位只按会话下发**：绕过 `GET /api/sessions/:id/plugins` 直接渲染全局插件列表，会让闸门形同虚设
@@ -200,7 +200,7 @@ pi-server plugin remove <id> [--purge]  # 默认只反注册，--purge 才删目
 
 ## 9.5 元数据视图（配置页「平台插件」）
 
-装完插件在 UI 里看不见，是这个机制上线后最直接的抱怨。`GET /api/plugins` + `GET /api/plugins/:id` 支撑配置页把"装了什么、声明了什么、依赖装没装、为什么没生效"讲清楚。**只读**：启停/安装/卸载仍只走 `pi-server plugin`。
+装完插件在 UI 里看不见，是这个机制上线后最直接的抱怨。`GET /api/plugins` + `GET /api/plugins/<key>` 支撑配置页把"装了什么、声明了什么、依赖装没装、为什么没生效"讲清楚。**只读**：启停/安装/卸载仍只走 `pi-server plugin`。
 
 ### 数据来源：三层文件 + 一层缓存
 
@@ -223,7 +223,7 @@ pi-server plugin remove <id> [--purge]  # 默认只反注册，--purge 才删目
 | **入口** | 入口文件在不在（含期望路径） | `entries[facet].exists` |
 | **装载** | 平台是否真的会执行它 | `facetSupport[facet]` |
 
-`server` facet 现已真正装载（`init(host)`，`facetSupport.server = 'loaded'`），注册项通过 `/api/extensions` 与 `/api/plugins/:id/extensions` 呈现。把未装载的 facet 画成"可用"会直接制造"配置对了却不生效"的错觉——这正是本视图要消灭的东西。
+`server` facet 现已真正装载（`init(host)`，`facetSupport.server = 'loaded'`），注册项通过 `/api/extensions` 与 `/api/plugins/<key>/extensions` 呈现。把未装载的 facet 画成"可用"会直接制造"配置对了却不生效"的错觉——这正是本视图要消灭的东西。
 
 旧的 `facets`（开关 ∧ 声明 ∧ 入口）保留给既有消费方；新代码请读上面四个字段。
 

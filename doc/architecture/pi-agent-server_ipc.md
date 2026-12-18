@@ -67,10 +67,10 @@ interface WorkerEvent { kind: 'event'; event: WorkerEventKind; data?: unknown }
 
 | 字段 | 取值 | 说明 |
 |---|---|---|
-| `name` | 完整方法名 | 内核 `__core__.<method>`；插件必须 `<pluginId>.<name>`（**没有裸名**）|
+| `name` | 完整方法名 | 内核 `__core__.<method>`；插件必须 `<key>.<name>`（**没有裸名**）|
 | `direction` | `forward` / `reverse` | 走哪个方向 |
 | `handlerSide` | `worker` / `master` | handler 在哪一侧执行（派生自 `direction`，落成数据便于诊断） |
-| `source` | `core` / `plugin:<id>` | **归属**。判断方法属于谁一律查这个字段 |
+| `source` | `core` / `plugin:<key>` | **归属**。判断方法属于谁一律查这个字段 |
 | `kind` | `mirror` / `platform` / `plugin` | 与 pi 同名 / 平台生命周期 / 插件贡献 |
 | `status` | `enabled` / `disabled` / `deprecated` | 插件被禁用时置 `disabled`，条目不删 |
 | `description` / `paramsSchema` | 可选 | 诊断面用，分发时不校验 |
@@ -78,7 +78,7 @@ interface WorkerEvent { kind: 'event'; event: WorkerEventKind; data?: unknown }
 ### 命名规则
 
 - **内置方法不带前缀**，正向内置方法必须与 pi `AgentSession` 同名同义（平台生命周期的 `createSession` 除外）
-- **两个名字空间，无裸名**：`source: 'core'` 必须 `__core__.<method>`；插件必须 `<它的 id>.<name>`。注册时校验，不合规直接拒绝并进 `rejected[]`；插件 id 也不许占 `__x__` 保留空间
+- **两个名字空间，无裸名**：`source: 'core'` 必须 `__core__.<method>`；插件必须 `<它的 key>.<name>`（key = `piServer.key`）。注册时校验，不合规直接拒绝并进 `rejected[]`
 
 前缀只做两件事：**防止插件冒充内置方法**、**按来源分组管理**（日志 / 审计 / 禁用）。归属与语义判断一律读 `source` 字段，**不切分字符串**——前缀是准入规则，不是解析手段。
 
@@ -149,7 +149,7 @@ worker → master 的宿主动作。全部登记在 master 侧注册表。
 
 **调用方身份由注册表上下文传入**（handler 的第一个参数是 `sessionId`），不放在 `args` 里——身份不是业务参数，让调用方自带身份等于让它可以撒谎。
 
-反向方法的名字空间是 **`<pluginId>.<name>`**（没有 `plugin.` 段了 —— 它只存在于 IPC 一层，会让同一个动作在 service 与 reverse 上是两个字符串）。内核正向方法用保留空间 **`__core__.<method>`**：注册时 `source: 'core'` 的裸名会被拒，插件也不许进这个空间。归属由注册表的 `source` 字段决定，**不解析字符串**。
+反向方法的名字空间是 **`<key>.<name>`**（key = 插件 `piServer.key`；没有 `plugin.` 段了 —— 它只存在于 IPC 一层，会让同一个动作在 service 与 reverse 上是两个字符串）。内核正向方法用保留空间 **`__core__.<method>`**：注册时 `source: 'core'` 的裸名会被拒，插件也不许进这个空间。归属由注册表的 `source` 字段决定，**不解析字符串**。
 
 ## 事件通道
 
@@ -160,18 +160,18 @@ worker → master 的宿主动作。全部登记在 master 侧注册表。
 | 生命周期 | `ready` / `agent_start` / `agent_settled` / `agent_end` |
 | 消息与工具 | `message_update` / `message_end` / `tool_call` / `tool_result` |
 | 重试与队列 | `auto_retry_start` / `auto_retry_end` / `queue_update` |
-| 平台内部与插件 | `session_info_changed`（master 内部消费，不进 SSE）/ `plugin_event`（转发为 SSE `plugin.<id>.<name>` —— **事件名仍带 `plugin.`，与方法名迁移无关**）|
+| 平台内部与插件 | `session_info_changed`（master 内部消费，不进 SSE）/ `plugin_event`（转发为固定 SSE 事件名 `plugin`，载荷带 `{ pluginId, name, data }`）|
 
 ## 名字空间：方法名与事件名是两套
 
-2026-11-21 的方法命名迁移（`plugin.<id>.` → `<id>.`）**不动 SSE 事件名**：
+方法名用内部 key 作前缀，浏览器 SSE 插件事件用固定事件名 `plugin`（载荷带身份）：
 
 | 东西 | 形状 | 为什么 |
 |---|---|---|
-| 正向/反向方法名 | `__core__.<method>` / `<pluginId>.<name>` | 方法名是**地址**，归属由注册表 `source` 字段决定，不解析字符串 |
-| 浏览器 SSE 事件名 | **`plugin.<pluginId>.<name>`** | 事件名不是地址，带 `plugin.` 是为了跟平台自身事件（`session_event` / `title_changed`）在同一条流里可区分 |
+| 正向/反向方法名 | `__core__.<method>` / `<key>.<name>` | `<key>` 是插件自声明的 `piServer.key`；方法名是**地址**，归属由注册表 `source` 字段（`plugin:<key>`）决定，不解析字符串 |
+| 浏览器 SSE 插件事件名 | **固定 `plugin`**（worker 内部事件 `plugin_event`，载荷 `{ pluginId, name, data }`） | `EventSource` 监听不到任意事件名；固定事件名让浏览器只挂一个监听器，`pluginId` 保留完整包名身份 |
 
-前端按 `plugin.<id>.` 前缀订阅，迁移**零改动**。想"顺手统一"这两个命名空间的人请先读这张表。
+SSE 事件名与插件内部 key 解耦：改 key / 改包名不影响前端监听器。
 
 **事件名集合是开放的**：`event` 字段就是 pi 自己的事件类型（`message_start` / `message_update` / `tool_execution_*` / `agent_start` / `agent_settled` / `agent_end` / `turn_*` / `compaction_*` / `auto_retry_*` / `queue_update` / `session_info_changed` …），worker **原样透传，没有白名单**。平台只保留两个名字：`ready`（进程握手，带方法注册表摘要）与 `plugin_event`（插件上行，没有 pi 对应物）。
 
@@ -197,7 +197,7 @@ worker → master 的宿主动作。全部登记在 master 侧注册表。
 
 | 职责 | 实现 |
 |---|---|
-| **拼前缀** | `bridge.registerMethod('emit', h)` → 注册为 `plugin.<本插件 id>.emit` |
+| **拼前缀** | `bridge.registerMethod('emit', h)` → 注册为 `<本插件 key>.emit` |
 | **解前缀** | 分发时剥掉前缀，handler 收到的就是自己注册的名字 |
 | **限制可调面** | `bridge.call(method, args)` 只走反向表；正向方法名会得到 `unknown method` |
 
@@ -207,7 +207,7 @@ worker → master 的宿主动作。全部登记在 master 侧注册表。
 - `registerMethod(name, handler)` —— 注册本插件可被调用的方法，有回执、有顺序
 - `call(method, args)` —— 调 master 反向方法
 
-平台没有"插件专用通道"这种东西：浏览器投递到插件的能力走 `POST /api/sessions/:id/plugins/emit`，最终落到插件自己注册的 `<id>.emit`，与 master 主动调走同一张表、同一条分发路径。没有接收者就是 `unknown method`，不是静默成功。
+平台没有"插件专用通道"这种东西：浏览器投递到插件的能力走 `POST /api/sessions/:id/plugins/emit`，最终落到插件自己注册的 `<key>.emit`，与 master 主动调走同一张表、同一条分发路径。没有接收者就是 `unknown method`，不是静默成功。
 
 ## 通道时序
 
@@ -235,7 +235,7 @@ sequenceDiagram
     M->>W: reverse-response ok
 
     B->>M: POST /sessions/:id/plugins/emit
-    M->>W: call <id>.emit
+    M->>W: call <key>.emit
     W->>P: handler(params)
     P-->>W: 返回值
     W-->>M: response ok

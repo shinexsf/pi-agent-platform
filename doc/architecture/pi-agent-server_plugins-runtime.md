@@ -21,7 +21,7 @@ facet 级开关（`piServer.facets`）与声明式菜单已删除 —— 它们�
 ```mermaid
 flowchart LR
   subgraph L1["① 装载一次（server 进程）"]
-    A1["发现<br/>bundled 目录 + 注册表台账"]
+    A1["发现<br/>注册表台账（npm/local）"]
     A2{"闸门<br/>apiVersion · PI_PLUGINS<br/>requires.plugins"}
     A3["import server/index.js<br/>+ 零副作用断言<br/>?v=mtime"]
     A4["init(host)"]
@@ -55,7 +55,7 @@ flowchart LR
 
   subgraph L4["④ 观察与撤销（只读 / 归零）"]
     D1["GET /api/runtime/interop<br/>topics + services"]
-    D2["GET /api/extensions + revs<br/>GET /api/plugins/:id/extensions"]
+    D2["GET /api/extensions + revs<br/>GET /api/plugins/:key/extensions"]
     D3["停用 / reload<br/>退订 · 撤提供者 · 撤路由"]
   end
 
@@ -81,7 +81,7 @@ flowchart LR
 
 **平台自身能力走同一条路**：worker 侧有 **inline 插件**通道（`workers/session-worker/src/inline-plugins.ts`）—— 编译进平台、不经目录发现、不可卸载，但注册动作与目录插件完全一致。判定分界 = **实现方在不在平台代码里**。当前清单为空：最后一项 `sendFileToUser` 已随 `im` 插件迁到 `im.sendFile` 动作（工具名不变）。
 
-原 `callServer`（8 个管理能力）已改为 bundled 插件 `admin` 的**动作**：它的实现方是平台代码，但"平台管理"本身是可停用的能力，所以走插件形态 —— `enabled:false` 之后平台照样能建 agent、开会话、聊完一轮。
+原 `callServer`（8 个管理能力）已改为官方插件 `@shinexsf/plugin-admin` 的**动作**：它的实现方是平台代码，但"平台管理"本身是可停用的能力，所以走插件形态 —— `enabled:false` 之后平台照样能建 agent、开会话、聊完一轮。
 
 ## 十一个注册扩展点
 
@@ -107,7 +107,7 @@ flowchart LR
 
 - **形状仍是一条**："地址 + 组件" —— 点开后在顶栏下方就地展开面板（不跳页），面板内容 = `web/<component>.js` 的 `mount(el, host)`
 - **折叠**：桌面全平铺；紧凑端只留 `INLINE_ON_COMPACT`（当前 1）个插件动作，其余与平台的架构图一起进「更多」菜单。**主题切换始终常驻**（全站开关，藏进二级菜单没人找得到）
-- **角标**：`badge: { endpoint: '/unread-count' }` → 宿主每 60s `GET /api/p/<id><endpoint>` 取 `{ count }`，面板关闭时再刷一次。用只读端点而不是回调，因为注册发生在 server 侧，拿不到浏览器里的实时状态
+- **角标**：`badge: { endpoint: '/unread-count' }` → 宿主每 60s `GET /api/p/<key><endpoint>` 取 `{ count }`，面板关闭时再刷一次。用只读端点而不是回调，因为注册发生在 server 侧，拿不到浏览器里的实时状态
 - **面板单实例**：同时只开一个；点空白 / Esc / 再点同一个都关
 
 ### UI 只有一种形状
@@ -118,11 +118,11 @@ flowchart LR
 
 - 槽位名**分两空间**：
   - **平台空间**（闭合枚举，只有 `chat.rail.right`）：平台自己渲染 chrome，加一个要改平台 UI 并发版
-  - **插件空间**（`<pluginId>.<name>`，如 `im.channel.create`）：**由某个插件当宿主**时定义的挂载点，提供方注册。平台只校验形态（前缀是合法 pluginId 形态、且不落在保留命名空间 `chat` / `__core__`），**不校验**前缀插件是否存在
+  - **插件空间**（`<key>.<name>`，如 `im.channel.create`，`key` = 宿主插件 `piServer.key`）：**由某个插件当宿主**时定义的挂载点，提供方注册。平台只校验形态（前缀是合法 key 形态、且不落在保留命名空间 `chat` / `__core__`），**不校验**前缀插件是否存在
   - 保留命名空间是必要的：不加的话注册 `chat.rail.left` 就能冒充平台挂载点
-- **宿主插件自己装载**：插件空间槽位（作用域 `global`）进 `GET /api/extensions` 的 `surfaces`，每项带**服务端生成的 `url`**（`/plugins/<pluginId>/web/<component>.js?v=<rev>`）。消费方直接 `import(url)`，平台不渲染、也不许消费方自己拼路径
+- **宿主插件自己装载**：插件空间槽位（作用域 `global`）进 `GET /api/extensions` 的 `surfaces`，每项带**服务端生成的 `url`**（`/plugins/<key>/web/<component>.js?v=<rev>`）。消费方直接 `import(url)`，平台不渲染、也不许消费方自己拼路径
 - 装载失败必须隔离：一个提供方崩了不能把宿主页打白（宿主 `try/catch` + 区块内错误），卸载时 MUST 调 `mount` 返回的清理函数
-- 与内置路由冲突时插件页**不抢**：退回到 `/plugin-page/<pluginId>/<pageId>` 兜底路径
+- 与内置路由冲突时插件页**不抢**：退回到 `/plugin-page/<key>/<pageId>` 兜底路径
 - 条件启用（按会话插件集过滤）只作用于 R9 / R10；R1–R8 是全局的
 
 ### 路由是段级模式，不是 glob
@@ -191,7 +191,7 @@ host.bus.subscribe('webhook.delivery.failed', (p) =>
 
 三者只共享**每插件的 disposer 账本**（卸载归零断言不变）。合成一张表必须给每行加 `kind` 分支，而"没人接"与"没人提供"这两种相反的空态无法表达。
 
-诊断面：`GET /api/runtime/interop` → `{ topics, services }`（谁声明、谁在听、末次发布；`/api/plugins/:id/extensions` 附带该插件的切片）。
+诊断面：`GET /api/runtime/interop` → `{ topics, services }`（谁声明、谁在听、末次发布；`/api/plugins/:key/extensions` 附带该插件的切片）。
 
 ## 工具与 skill：谁提供，谁决定
 
@@ -223,7 +223,7 @@ host.bus.subscribe('webhook.delivery.failed', (p) =>
 | `scope` | 只约束 `reverse` 的来源（`own` 只有 owner / `public` 谁都能调） | — | `'own'` |
 | `service` | `host.services` 里的同名 service | 别的插件的 server facet | `false` |
 | `tool` | pi 工具（描述符随 spawn 下发，worker 自动 `registerTool`） | 模型 | `null` |
-| `http` | `POST /api/p/<id>/<path>`（精确路径，body = params） | 外部客户端 | `null`（全局开关默认关） |
+| `http` | `POST /api/p/<key>/<path>`（精确路径，body = params） | 外部客户端 | `null`（全局开关默认关） |
 
 默认值判据：**漏了会静默坏的面默认开（`reverse`），漏了会明确报错的面默认关（其余三个）**。
 约束只有两条：`tool` 存在 ⇒ `reverse !== false`（工具在 worker 跑）；`http` **不依赖**
@@ -232,7 +232,7 @@ host.bus.subscribe('webhook.delivery.failed', (p) =>
 三种旧机制表达不了的组合，现在能写：`{ reverse:false, service:true }`（只给别的 server）、
 `{ scope:'own', service:true }`（别的 server 能、别的 worker 不能）、`{ scope:'own', tool:{…} }`（只给模型）。
 
-工具名缺省 `<id>__<action 点→下划线>`，`exposure` 缺省 `deferred`（零上下文成本，靠 `tool_search`
+工具名缺省 `<key>__<action 点→下划线>`，namespace 缺省 `<key>`，`exposure` 缺省 `deferred`（零上下文成本，靠 `tool_search`
 激活）；命名的唯一性由平台在 spawn 时校验，冲突者**不注册 + warn**（pi 自己的注册表是静默先到先得）。
 
 ### 插件自带的 skill：数据目录，不是 facet
@@ -297,29 +297,31 @@ pi-server plugin reload     # POST /api/extensions/reload
 { "revs": { "html-showcase": "mwp78590-dim" } }   // = web/ 目录内容的最大 mtime + 总字节数（1s 缓存）
 ```
 
-前端把它拼成 `/plugins/<id>/web/<entry>.js?v=<rev>`。于是 `plugin reload`、重装、甚至直接改
+前端把它拼成 `/plugins/<key>/web/<entry>.js?v=<rev>`。于是 `plugin reload`、重装、甚至直接改
 `web/` 下的文件之后，下一次挂载拿到的必定是新模块 —— 不需要手动清缓存，**插件作者零操作**。
 
 **不做目录监听**：插件**代码**变化不会被 registry 的文件监听捕获，用上面的命令手动触发。
 
-## 两个目录：bundled 与用户插件
+## 目录：单一 registry（npm / local）
 
 | 来源 | 位置 | 进 `registry.json`？ | 卸载方式 |
 |---|---|---|---|
-| bundled | `<安装根>/dist/server/plugins`（dev：`platform/plugins`） | ❌ 目录存在即生效 | **墓碑**（`removed: [{ id, removedAt }]`） |
-| 用户 | `~/.pi/server/plugins`（dev：`platform/.dev-data/plugins`） | ✅ 只有这里登记 | 删条目（`--purge` 才删目录） |
+| npm | `<pluginsDir>/local-plugins/<包名>` | ✅ registry.json（有 installed.json 台账） | `plugin remove [--purge]`（数据表保留） |
+| local | `plugin add <dir>` 指定的任意目录 | ✅ registry.json | 删条目（`--purge` 才删目录） |
 
 `registry.json` 收窄成三行一件事：
 
 ```json
-{ "version": 2, "plugins": [{ "id": "...", "dir": "...", "enabled": true }], "removed": [{ "id": "...", "removedAt": "..." }] }
+{ "version": 2, "plugins": [{ "id": "@shinexsf/plugin-im", "dir": "...", "enabled": true }] }
 ```
 
-版本 / 描述 / facet 声明一律从 `package.json` 与目录推导 —— 记在台账里就会过期。v1 结构读入时在内存里迁移，多余字段直接丢。
+版本 / 描述 / key / facet 声明一律从 `package.json`（`piServer.key` / 目录）推导 —— 记在台账里就会过期。旧版 `removed` 墓碑字段读入时丢弃。
 
 **卸载保留数据**：`plugin remove` 读 `plugin_migrations` 台账（`db.migrate` 时记 `(plugin_id, name)`），列出"留下的表"，**平台不自动删表**（不可逆且可能含真实数据）。
 
-**dev 必须隔离**：`pnpm dev:server` 把插件目录 pin 到 `platform/.dev-data/plugins`。理由是 registry 带 `fs.watch` —— 共用一份文件时，你在 dev 停用一个插件，已安装实例会跟着重载（api 配置 / `mcp.json` / agents 目录没有监听与写回，不需要 pin）。
+**内部 key 冲突**：`piServer.key` 自声明、不保证全局唯一；`loadPlugins` 按 registry 顺序先登记先占，后声明同 key 的插件判 `degraded`（`reason` 写明冲突 owner，`keyConflictOwner` 记胜出者 id），`findPluginByKey` / `pluginKeyMap` 只认胜出者；`plugin add` 发现冲突只 warn。缺失或非法 key（`^[a-z0-9][a-z0-9-]{0,63}$`）同样 `degraded`。
+
+**dev 必须隔离**：`pnpm dev:server` 把插件目录 pin 到 `.dev-data/plugins`。理由是 registry 带 `fs.watch` —— 共用一份文件时，你在 dev 停用一个插件，已安装实例会跟着重载（api 配置 / `mcp.json` / agents 目录没有监听与写回，不需要 pin）。
 
 ## 装载器实现要点（`services/plugin-extensions.ts`）
 
@@ -333,24 +335,24 @@ pi-server plugin reload     # POST /api/extensions/reload
 
 | 端点 | 内容 |
 |---|---|
-| `GET /api/plugins` | 静态事实（含 `source: bundled\|user`、状态、facet 探测结果） |
-| `GET /api/plugins/:id` | 单插件详情（入口探测 / 依赖 / 关联台账条目） |
-| `GET /api/plugins/:id/extensions` | 该插件的全部运行期注册（含 `rejected`）+ **`interop` 切片**（该插件声明/订阅的 topic、提供的 service） |
+| `GET /api/plugins` | 静态事实（含 `source: npm\|local`、状态、facet 探测结果） |
+| `GET /api/plugins/:key` | 单插件详情（入口探测 / 依赖 / 关联台账条目；`:key` = `piServer.key`） |
+| `GET /api/plugins/:key/extensions` | 该插件的全部运行期注册（含 `rejected`）+ **`interop` 切片**（该插件声明/订阅的 topic、提供的 service） |
 | `GET /api/extensions` | 全局：`pages`（**已摊平菜单字段**）+ 兼容用的 `menus` + **`surfaces`**（插件空间槽位，每项带 `url`）+ **`revs`**（每个插件 `web/` 的 mtime 版本串） |
 | `GET /api/sessions/:id/extensions` | 会话级：`surfaces`（**平台空间**槽位）/ 工具卡（按该会话插件集过滤） |
 | `POST /api/extensions/reload` | 重装插件运行期（`plugin reload`）；**dev 实例要打自己的端口**，CLI 的 `plugin reload` 默认找打包实例 |
 | **`GET /api/runtime/interop`** | **插件互操作全表**：`topics[]`（topic / owner / declaredBy / 订阅数 / pending 数 / 末次发布）+ `services[]`（name / owner） |
-| `GET /api/p/<id>/*` | 插件 HTTP 端点（唯一分发器） |
-| `GET /plugins/<id>/web/*` | 插件 web 资源（按**快照**解析目录，bundled 也覆盖） |
+| `GET /api/p/<key>/*` | 插件 HTTP 端点（唯一分发器） |
+| `GET /plugins/<key>/web/*` | 插件 web 资源（按**快照**解析目录，路由段是内部 key） |
 
 ## 作者契约（要点）
 
 - 每个 facet 文件 `export default { init(host), dispose?() } satisfies PluginDefinition`（纯对象；**顶层零副作用**）
-- `package.json` 只留 `piServer.apiVersion` 与 `requires.plugins`：装载器要**不执行插件代码**就判掉不兼容版本 —— 版本号若在代码里，读它就得先 `import()`，那一刻顶层已经跑完了
-- 类型是 **vendored 文件**（`plugin add` / `plugin check` 写进 `<插件>/types/plugin-types/`），不走 `peerDependencies`（`plugin-types` 是 private 包，npm 解析必然失败）
+- `package.json` 的 `piServer`：`apiVersion`（契约版本）、`key`（内部 key，必填）、`requires.plugins`：装载器要**不执行插件代码**就判掉不兼容/缺 key
+- 类型以 **vendored 文件**交付（`plugin add` / `plugin check` 写进 `<插件>/types/plugin-types/`）；契约包 `@shinexsf/pi-plugin-types` 已随主包同版本发布（types-only，可作插件仓 devDependency），但运行期不得 `import` 它（非 `import type` 会被 `plugin check` 拒绝）
 - 产物：原生 ESM、web 产物**无裸说明符 / 无 node 内建 / 非 CJS**、`mount(el, host)` 必须导出
   - `web/**` 是**编译产物目录**（递归受 `plugin check` 校验）；源码放插件根的 `web-src/` 子项目，产物写回 `web/`
-  - 需要 npm 依赖时：作者自带构建（esbuild / vite / rollup），bundled 插件由 `build:plugins` 编，本机插件 `build:plugins:local`
+  - 需要 npm 依赖时：作者自带构建（esbuild / vite / rollup），官方插件由 bundled-plugins 仓 `scripts/build-plugins.mjs` 编，本机插件 `plugins` 仓 `scripts/build-web.mjs` 编
   - 平台**不提供 import map**（那会把第三方库版本塞进平台契约）
 - 机械校验：`pi-server plugin check <dir>`（入口存在 / ESM / 说明符 / web 产物），`plugin add` 自动调用
 
@@ -359,7 +361,7 @@ pi-server plugin reload     # POST /api/extensions/reload
 ```bash
 pnpm verify:plugins     # 进程内无 HTTP：装载 / 拒绝 / 分发 / 热加载 / 账本 / inline 工具白名单
 pnpm verify:sdk         # 内核脱离入口独立运行
-pnpm pack:cli           # 含 check-packaged：随包插件与 web 产物断言
+pnpm pack:cli           # 含 check-packaged：纯平台包（无随包插件/渠道）+ web 产物断言
 ```
 
 `verify:plugins` 的六组断言就是本文的六条承诺：注册齐 · 拒绝可见 · 路由分发 · 热加载真生效 · 账本归零 · 顶层零副作用（外加 inline 工具的白名单语义）。
@@ -370,6 +372,6 @@ pnpm pack:cli           # 含 check-packaged：随包插件与 web 产物断言
 - **`bus` / `services` 只有进程内**：worker ↔ master 的事件不走它们（那是 `events` + SSE）；没有持久化/重放；worker facet 也没有 `bus`（会话事实走 `sessions.subscribe`）
 - **插件目录监听**：本期靠 `plugin reload` 手动触发
 - **`db.query` 全开放**：插件完全可信，已知可 `DROP TABLE`。缓解是审计日志；DDL 拦截留后续开关
-- **bundled 改名/替换**：旧 id 的墓碑不做特殊处理（新 id 正常出现）
+- **插件迁包名**：旧短 id 不再兼容，升级后需重装并迁移 `config.plugins`
 - **动作 `tool` 的卡片渲染**：`expose.tool.renderer`（toolCard 随描述符注册）预留，本期未做
 - **`admin` 的只读状态页**：动作已全绿，`web/` 页面还没做（先用 curl / 模型调用）

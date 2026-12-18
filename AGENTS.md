@@ -53,32 +53,23 @@
 
 细节（自检 agent 的 skill/fixture 布局、断言流程）见 `llm-integration-testing` skill。
 
-### 非 bundled 插件代码放哪（硬约定）
+### 插件代码放哪（硬约定）
 
-| 桶 | 路径 | 谁在用 | 入库 |
-|---|---|---|---|
-| **bundled（要发布）** | `platform/plugins/` | 所有装 tgz 的人 | ✅ 进 tgz |
-| **本机自用** | 仓库根 `plugins/` | 本机打包实例（`pi-server start`） | ❌ gitignored |
-| **渠道插件** | 仓库根 `plugins/channel-<type>/` | 同上（IM 渠道：`<name>` = qq / wechat / probe） | ❌ gitignored |
-| **dev 专用** | `platform/.dev-data/plugins/` | dev（`pnpm dev:server`） | ❌ gitignored |
-| **坏插件 fixture** | `test-workspace/demo-plugins/` | dev，验证"坏插件会被拒" | ❌ gitignored |
-
-- **给 dev 装插件必须先把注册表指过去**：`export PI_SERVER_PLUGINS_DIR=$PWD/platform/.dev-data/plugins`，否则 `plugin add` 会登记进**打包实例**的台账（症状：dev 没装上、本机实例莫名多一个）
-- 注册表存的是**绝对路径**：`mv` 插件目录后必须重新 `plugin add`（旧路径指向空 → 插件 degraded/消失）
-- 插件建的表在 `plugin remove` 时**不清**（CLI 会列出"留下的表"，要清自己 DROP）
-- ❌ 不要把"只在本机生效的优化"写进 `platform/plugins/`（那是发布物）；❌ 也不要为了省事把 dev 调试插件放仓库根 `plugins/`（两边实例会用不同的插件集，排查时极难分辨）
-- **渠道（IM）永远是插件，且永远不在 `platform/` 里**：网关是 bundled 插件 `platform/plugins/im/`，渠道是非 bundle 插件（`plugins/channel-<type>/`）。新渠道不进入本仓库 —— 它只提供 `<id>.channel` service 到 `im.channel` namespace，平台零改动（见 `doc/architecture/pi-agent-server_im-gateway.md`）
-- 布局与命令见 `plugins/README.md` 与 `platform/.dev-data/plugins/README.md`；写插件前读 `pi-plugin-authoring` skill
+- **官方插件**（`@shinexsf/plugin-*`）在独立仓库 `~/code/bundled-plugins`，发布到私有 verdaccio（`@shinexsf` scope）
+- **渠道与自用插件**在独立仓库 `~/code/plugins`（本机安装通过 `pi-server plugin install` / `plugin add`）
+- **platform 仓内不放任何插件**；`@shinexsf/pi-server` 是纯平台包
+- 给 dev 实例装插件时先 `export PI_SERVER_PLUGINS_DIR=$PWD/.dev-data/plugins`；否则会登记进打包实例台账
+- 注册表存绝对路径：`mv` 插件目录后必须重新 `plugin add`；插件建的表在 `plugin remove` 时不清（CLI 会列出）
 
 ### 打包态验证走 `packaged-test` skill（只在容器里测）
 
-改到**跨包 runtime import（`@pi-agent-platform/*`）、bundled 插件（`platform/plugins/*`，含其 `skills/` 与 `web/src/*.ts`）、渠道 manifest、打包脚本、`check-packaged.mjs` 的校验项、`postinstall`**，或用户提到"验证打包 / 测正式包 / pack 一下"时：
+改到**跨包 runtime import（`@pi-agent-platform/*`）、插件契约类型（`@shinexsf/pi-plugin-types`）、打包脚本、`check-packaged.mjs` 的校验项、`postinstall`**，或用户提到"验证打包 / 测正式包 / pack 一下"时：
 
 ```bash
 SK=.pi/skills/packaged-test    # 项目内唯一一份（全局副本已删）
-$SK/scripts/packtest.sh pack      # pnpm pack:cli（内含 check-packaged 自检）
-$SK/scripts/packtest.sh install   # 容器内 npm i -g tgz → 重启
-$SK/scripts/packtest.sh verify    # 从 WSL curl 127.0.0.1:9911 冒烟
+$SK/scripts/packtest.sh registry  # 探容器可达的私有 registry（10.10.1.1:4873）
+$SK/scripts/packtest.sh install   # 容器内 npm i -g @shinexsf/pi-server → 重启
+$SK/scripts/packtest.sh verify    # 从 WSL curl 127.0.0.1:9911 冒烟（纯平台 + 插件安装）
 ```
 
 理由：dev 态（tsx 直跑 + pnpm symlink + bundler resolution）会**静默掩盖**缺包、`dist` 缺文件、`postinstall` 没跑、`PATH` 不对——这类 bug 只在干净机器 + 安装产物里暴露。真实案例：`RUNTIME_PACKAGES` 漏 `plugin-types`，dev 全绿、用户装完即 `ERR_MODULE_NOT_FOUND`。
@@ -102,7 +93,7 @@ $SK/scripts/packtest.sh verify    # 从 WSL curl 127.0.0.1:9911 冒烟
 ### 开发环境启停与生效（dev only）
 
 ```bash
-pnpm dev:server        # 启动（platform/ 下执行；tsx 直跑源码、无 watch；dev 脚本内置 NODE_ENV=development + PORT=3000，并剥离全部打包态环境变量）
+pnpm dev:server        # 启动（仓库根执行；tsx 直跑源码、无 watch；dev 脚本内置 NODE_ENV=development + PORT=3000）
 pnpm stop:server       # 停止（只 kill 3000 端口那一个 PID；停其他端口需显式 --port=N）
 # server 在前台终端时也可 Ctrl+C（graceful）
 ```
@@ -112,16 +103,16 @@ pnpm stop:server       # 停止（只 kill 3000 端口那一个 PID；停其他�
 | 改动 | 生效操作 |
 |---|---|
 | 后端（server / channels 后端 / packages / worker） | 重启 `dev:server`（`pnpm stop:server` → `pnpm dev:server`） |
-| web 前端（`apps/pi-agent-web/src/**`、`channels/*/src/admin/**`） | `pnpm build:web` → 浏览器刷新，无需重启 server |
+| web 前端（`apps/pi-agent-web/src/**`） | `pnpm build:web` → 浏览器刷新，无需重启 server |
 | ide 前端（`apps/pi-agent-ide/src/**`） | `pnpm build:ide` → IDEA 刷新 JCEF，无需重启 server |
-| 本机插件前端（仓库根 `plugins/<id>/web-src/**`） | `pnpm build:plugins:local` → `plugin reload <id>` → 浏览器刷新（平台只消费 `web/**` 产物，源码放 `web-src/`） |
+| 插件前端（兄弟仓 `plugins/<id>/web-src/**`） | 插件仓 `npm run build:web` → `pi-server plugin reload <id>` → 浏览器刷新 |
 
 注意：
 
 - `public/web` / `public/ide` 不存在时 server 启动会跳过静态挂载 —— 首次 build 后需重启一次 server
 - 改 `ide-bridge` 的 method 契约需与 Kotlin 侧同步（即使 Kotlin 代码没改）
 - 只有打包态（`pi-server` CLI / `pnpm pack:cli`）才需要 dist 产物，见 `doc/architecture/pi-agent-server_packaging.md`
-- **新增/改动跨包 runtime import（`@pi-agent-platform/*`）或打包脚本 → 必须跑一次 `pnpm pack:cli`**：它内置 `scripts/check-packaged.mjs` 静态自检（产物完整性 / channels manifest / manifest 指向 / 模块说明符 / 未声明依赖），dev 态永远暴露不了这类问题（tsx + pnpm symlink 会静默解析成功）；自检不过不产 tgz，启动与功能验证交给部署测试环境
+- **新增/改动跨包 runtime import（`@pi-agent-platform/*`）或打包脚本 → 必须跑一次 `pnpm pack:cli`**：它内置 `scripts/check-packaged.mjs` 静态自检（产物完整性 / 纯平台断言 / manifest 指向 / 模块说明符 / 未声明依赖），dev 态永远暴露不了这类问题（tsx + pnpm symlink 会静默解析成功）；自检不过不产 tgz，启动与功能验证交给部署测试环境
 
 ## 必读
 
@@ -132,59 +123,53 @@ pnpm stop:server       # 停止（只 kill 3000 端口那一个 PID；停其他�
 ## 平台代码总览
 
 ```
-pi-agent-platform/                      仓库根
+pi-agent-platform/                      仓库根 = platform monorepo
 ├── AGENTS.md                            本文件
-├── doc/                                 文档（architecture）
-├── plugins/                             本机自用插件（gitignored；只对本机打包实例生效，见「非 bundled 插件代码放哪」）
-├── pi-agent-idea/                       IntelliJ 插件（Kotlin + Gradle）—— 在仓库根，不在 platform/ 里
+├── doc/                                 架构文档（doc/architecture/）
+├── .pi/                                 私域文档/技能/skills（独立 git 仓，gitignored）
 │
-└── platform/                            Node.js monorepo（pnpm workspace）
-    ├── apps/                            可独立部署的应用
-    │   ├── pi-agent-ide/                Vue 3 SPA（IDE 端 JCEF 加载，server 静态托管在 /ide/）
-    │   ├── pi-agent-server/             Hono + worker-pool + IM gateway 后端
-    │   │   └── src/im-gateway/          IM gateway host 模块（QQ/微信渠道装载 + 路由 + 内存 session map）
-    │   └── pi-agent-web/                Vue 3 SPA（浏览器端）
-    │       └── src/modules/im-gateway/  web 端 IM gateway 模块（glob 发现 + TopNav + Admin 包装）
-    ├── workers/
-    │   └── session-worker/              每 session 一个的 pi SDK 容器（worker 进程，tsc 产 dist）
-    ├── plugins/                         bundled 平台插件（进 tgz；按目录发现，不登记在 registry）
-    │   ├── hello-bundled/               最小示例（server + web）
-    │   ├── notifications/               收件箱 + 顶栏铃铛（R11）+ postNotification 工具
-    │   ├── scheduler/                   定时任务（cron / once）+ schedule_task 工具 + skill
-    │   └── webhook/                     外部事件入口 + manage_webhook 工具 + skill
-    ├── packages/                        共享 types + protocol + 内核
-    │   ├── core/                        内核 SDK（会话注册表 / 事件总线 / 宿主 API / 插件装载）
-    │   ├── event-projection/            pi 原生事件 → 会话 DTO 投影
-    │   ├── plugin-types/                插件契约类型（types-only，vendored 给插件）
-    │   ├── channel-types/               5 个 IM 渠道接口（dual-target: Node + DOM）
-    │   ├── ipc-protocol/                master↔worker IPC 类型
-    │   ├── sdk-integration/             worker 跟 pi SDK 通信的适配层
-    │   ├── shared-types/                跨包共享类型
-    │   ├── api-types/                   REST API DTO
-    │   └── cli/                         pi-server CLI 工具（npm install -g 后 start/stop/status/logs/plugin）
-    ├── scripts/
-    │   ├── build-cli.mjs                聚合 server/worker/plugins/channels/SPA → pi-server-X.Y.Z.tgz
-    │   ├── build-plugins.mjs            bundled 插件 web facet（TS → 原生 ESM）
-    │   ├── build-local-plugins.mjs      本机插件 web-src 子项目（作者自带 build → web/）
-    │   ├── check-packaged.mjs           打包静态自检（产物 / manifest / 说明符 / 未声明依赖 / 插件 skills）
-    │   ├── verify-plugins.mts           插件装载面断言（10 个扩展点 / 零副作用 / 热加载 / 账本）
-    │   ├── verify-sdk.mts               内核断言（sessions.ensure 三态 / 系统信封 / streamingBehavior）
-    │   ├── copy-spa.mjs                 SPA dist → server public/（build:web / build:ide 用）
-    │   ├── check-mermaid.mjs            doc/ 下 mermaid 代码块真实 parse 校验
-    │   └── stop-server.mjs              按端口精确停 server（pnpm stop:server）
-    └── channels/                        IM 渠道包（按 manifest 动态装载）
-        ├── manifest.json                启用渠道清单
-        ├── shared/                      channels 内部共享 logger + registry（plain JS）
-        ├── channel-wechat/              WeChat iLink ClawBot
-        └── channel-qq/                  QQ Bot (p2p only MVP)
+├── apps/                                可独立部署的应用
+│   ├── pi-agent-ide/                    Vue 3 SPA（IDE 端 JCEF 加载，server 静态托管在 /ide/）
+│   ├── pi-agent-server/                 Hono + worker-pool + 插件宿主后端
+│   └── pi-agent-web/                    Vue 3 SPA（浏览器端）
+├── workers/
+│   └── session-worker/                  每 session 一个的 pi SDK 容器（worker 进程，tsc 产 dist）
+├── packages/                            共享 types + protocol + 内核
+│   ├── core/                            内核 SDK（会话注册表 / 事件总线 / 宿主 API / 插件装载）
+│   ├── event-projection/                pi 原生事件 → 会话 DTO 投影
+│   ├── plugin-types/                    插件契约类型（@shinexsf/pi-plugin-types，types-only，随 pi-server 同版本发布）
+│   ├── ipc-protocol/                    master↔worker IPC 类型
+│   ├── sdk-integration/                 worker 跟 pi SDK 通信的适配层
+│   ├── shared-types/                    跨包共享类型 + 内部 key()
+│   ├── api-types/                       REST API DTO
+│   └── cli/                             pi-server CLI 工具（npm install -g 后 start/stop/status/logs/plugin）
+└── scripts/
+    ├── build-cli.mjs                    聚合 server/worker/SPA → pi-server-X.Y.Z.tgz（不含任何插件）
+    ├── check-packaged.mjs               打包静态自检（产物 / manifest / 说明符 / 未声明依赖 / 纯平台断言）
+    ├── verify-plugins.mts               插件装载面断言（10 个扩展点 / 零副作用 / 热加载 / 账本）
+    ├── verify-sdk.mts                   内核断言（sessions.ensure 三态 / 系统信封 / streamingBehavior）
+    ├── copy-spa.mjs                     SPA dist → server public/（build:web / build:ide 用）
+    ├── check-mermaid.mjs                doc/ 下 mermaid 代码块真实 parse 校验
+    └── stop-server.mjs                  按端口精确停 server（pnpm stop:server）
 ```
 
-> **注**：`pi-agent-idea/`（IntelliJ 插件）跟 `platform/`（Node.js monorepo）**平行**，在仓库根。`platform/apps/pi-agent-ide/`（Vue SPA）是 server 通过 `/ide/` 路径静态托管的 IDE 端 UI，跟 `pi-agent-idea/` 插件配合使用——JCEF 内嵌加载 `pi-agent-ide/`，跟 Kotlin 端通过 `ide-bridge` RPC 通信。
->
-> **架构详情**见 `doc/architecture/` 子模块文档（特别是 `pi-agent-idea_overview.md` + `pi-agent-idea_ide-bridge.md`）。
->
-> **数据根两套互不影响**：dev（`pnpm dev:server`）用 `platform/.dev-data/`（DB / 插件库 / 注册表都在这，`rm -rf` 即归零）；
-> 打包实例（`pi-server start`）用 `~/.pi/server/`。给 dev 装插件必须先把 `PI_SERVER_PLUGINS_DIR` 指过去，见「非 bundled 插件代码放哪」。
+**兄弟仓库（`~/code/` 下，均推 Forgejo）**
+
+| 仓库 | 内容 |
+|---|---|
+| `bundled-plugins` | 官方插件 `@shinexsf/plugin-*`（admin / architecture / hello-bundled / im / notifications / plugin-authoring / scheduler / webhook）与插件文档 `docs/` |
+| `plugins` | 本机/渠道/第三方插件（channel-qq / channel-wechat / channel-probe / jieyou-feishu-bot / html-showcase / issues / session-tree / browser-view / _template） |
+| `pi-agent-idea` | IntelliJ 插件（Kotlin + Gradle）与 docs/ |
+| `desktop-app` | Electron 桌面壳 |
+| `android-app` | Android 客户端 |
+
+私域库 `<仓库名>-private` 与对应代码库一仓一份。
+
+> **注**：`plugins/` 与 `bundled-plugins/` 都是独立仓库，不再位于 platform 仓内；platform 只依赖
+> 契约包 `@shinexsf/pi-plugin-types`（types-only，同版本发布）。插件内部 key：每个插件在
+> `package.json` 的 `piServer.key` 自声明（如 `@shinexsf/plugin-im` 声明 `im`）；HTTP 路由前缀、
+> 内部方法前缀、namespace、默认工具名前缀都用这个 key。key 自声明非全局唯一，装载时同 key 冲突
+> 先登记先占、后者判 degraded。
 
 ## 关键架构原则（P1）
 

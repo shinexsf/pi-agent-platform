@@ -1,6 +1,6 @@
 # pi-agent-server logging
 
-> **统一结构化日志子系统**。全进程 pino JSON 单时间线：master / worker / channels / 第三方 SDK 输出全部汇入同一份滚动日志文件。
+> **统一结构化日志子系统**。全进程 pino JSON 单时间线：master / worker / 插件 / 第三方 SDK 输出全部汇入同一份滚动日志文件。
 
 ## 核心思想
 
@@ -15,19 +15,19 @@
                     └────────────────────────────────────────────┘
                        ▲ child        ▲ globalThis 注入   ▲ 行解析重打
           ┌────────────┴───┐   ┌──────┴────────┐   ┌──────┴─────────────┐
-          │ childLogger()  │   │ channels/     │   │ worker-pool tee    │
-          │ session-info   │   │ shared/       │   │ (补 sessionId /    │
-          │ prompt-resolver│   │ logger.js     │   │  workerPid 字段)   │
-          │ im-gateway …   │   │ im-gateway-   │   │      ▲             │
-          └────────────────┘   │ channel       │   │      │ stderr      │
-                               └───────────────┘   │ session-worker     │
-          console.* 桥接（第三方 SDK 输出 + denylist）│ logger.ts (pino→2)│
+          │ childLogger()  │   │ 插件 / 渠道   │   │ worker-pool tee    │
+          │ session-info   │   │ 插件 logger   │   │ (补 sessionId /    │
+          │ prompt-resolver│   │ (宿主注入)    │   │  workerPid 字段)   │
+          │ plugins …      │   │               │   │      ▲             │
+          └────────────────┘   └───────────────┘   │      │ stderr      │
+                               console.* 桥接       │ session-worker     │
+                               （第三方 SDK / 插件） │ logger.ts (pino→2) │
                                                    └────────────────────┘
 ```
 
 - **真源** `src/logger.ts`：`pino({name:'server'}, multistream[stdout, RollingFileSink])`，全同步写（crash-safe）
-- **模块 logger**：`childLogger('<module>')`，`name` 字段 = 模块名（im-gateway 在 `im-gateway/logger.ts` 包一层）
-- **channels**：`channels/shared/logger.js` 优先取 `globalThis.__piPlatformLogger`（server 进程内注册）的 child；独立 pino 仅作脱离宿主的 fallback。**不允许**再维护人肉镜像副本
+- **模块 logger**：`childLogger('<module>')`，`name` 字段 = 模块名（核心服务/路由与插件 facet 统一走它）
+- **插件 / 渠道**：插件 server facet 运行在 server 进程内，用 `host` 日志或 `console.*` 桥接汇入主时间线；独立进程/渠道包不得维护第二套日志文件
 - **worker**（独立进程）：`workers/session-worker/src/logger.ts` pino → **stderr**（sync）；master `worker-pool.ts` 逐行解析：JSON 行按原级别重打并补 `sessionId`/`workerPid`，非 JSON 行（栈迹/SDK 输出）落 `raw` 字段 @info；同时保留 `stderrTail`（100 chunks）供 `/debug/sessions/:id`
 - **console 桥**：`console.*` 路由进 logger（`src:'console'`），第三方 SDK 输出也进时间线；`心跳校验`/`[CLIENT]` 心跳噪音 denylist 丢弃。启动横幅是唯一 raw-stdout 输出（`process.stdout.write`）
 

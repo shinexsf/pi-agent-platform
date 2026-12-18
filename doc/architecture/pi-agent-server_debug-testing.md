@@ -36,13 +36,13 @@ mount 在 `apps/pi-agent-server/src/index.ts:81`，`config.isDev = nodeEnv !== '
 | `GET /debug/db?sql=...` | `{rows: any[]}` | **直接执行 SQL**（Drizzle `sql.raw`，仅 dev）|
 | `GET /api/runtime/actions` | `{actions: [...]}` | 动作目录：`scope` / `reverse` / `service` / `hasTool` / `http`——"模型为什么没有这个工具"先看这里 |
 | `GET /api/runtime/methods` | `{reverse, workers}` | 反向/正向方法表（动作方法带 `reach`），排查"名字对不对 / 有没有注册" |
-| `POST /api/p/:pluginId/:path` | 业务结果 | 动作 HTTP 面（需 `PI_SERVER_ACTION_HTTP=1`；默认关时 404）|
+| `POST /api/p/<key>/<path>` | 业务结果 | 动作 HTTP 面（需 `PI_SERVER_ACTION_HTTP=1`；默认关时 404；`<key>` = 插件 `piServer.key`）|
 
 **关键点**：`stderrTail` 是 worker 子进程 `child.stderr.on('data')` 收集的最后 100 段 chunk（`worker-pool.ts:177-185`）。worker 端任何 `console.error` 都会进这里。
 
 ### IM 渠道层（`/api/im/*` 已随 im-gateway 退役；现在是插件路由）
 
-mount 在 `apps/pi-agent-server/src/im-gateway/routes/im-gateway.ts`：
+实现于官方插件 `@shinexsf/plugin-im` 的 server routes（平台仓不再内置 im-gateway）：
 
 | 端点 | 返回 | 用途 |
 |---|---|---|
@@ -100,7 +100,7 @@ if (config.isDev) {
 **三条解耦约束**（hard rule，见 `pi-agent-server_invariants.md`）：
 
 1. **单向依赖**：debug 代码只依赖正式代码；正式代码不依赖 debug（组合根 dynamic import 是唯一接点）
-2. **随时可剥离**：删 debug 文件（`routes/debug.ts` / `im-gateway/routes/im-debug.ts`）+ 删两处 wiring 即整体移除，正式行为零变化
+2. **随时可剥离**：删 debug 文件（`routes/debug.ts`）+ 删两处 wiring 即整体移除，正式行为零变化（插件侧调试路由归插件自己）
 3. **正式包零加载**：production 不只是不挂载——debug 模块**不被加载**（含 `/debug/db` raw SQL）
 
 **不要**在生产 server 上挂 debug 端点（即使有 auth）。
@@ -138,7 +138,7 @@ export class Session {
 
 1. **判断放哪**：
    - 全局 server 状态（workers / sessions / DB）→ `apps/pi-agent-server/src/routes/debug.ts` 的 `createDebugRouter`
-   - 子模块内部状态（IM gateway state、channel adapter 状态）→ 子模块自己的 `routes/<sub>-debug.ts` + `createXxxDebugRouter`（参考 `im-gateway/routes/im-debug.ts`）
+   - 子模块内部状态 → 子模块自己的 `routes/<sub>-debug.ts` + `createXxxDebugRouter`（IM 等插件状态由独立插件仓的调试路由暴露）
    - 新文件必须由组合根在 `if (config.isDev)` 内 **dynamic import**（约束见上）
 2. **路径命名**：`/debug/<area>/<resource>` 或 `/api/<module>/debug/<resource>`
 3. **返回完整状态**：不分页，**一次性返回所有相关字段**（caller 一次看全）
@@ -171,13 +171,13 @@ router.get('/<resource>', (c) => {
 
 ### IM gateway debug
 
-- `GET /api/p/im/connections`（实现于 `platform/plugins/im/server/src/routes.ts`）
+- `GET /api/p/im/connections`（实现于官方插件 `@shinexsf/plugin-im` 的 routes）
 
 ### 插件运行期 / 互操作（正式端点，兼作排查入口）
 
 - `GET /api/runtime/interop` —— **插件互操作全表**：每个 topic 的 owner / `declaredBy` / 订阅数 / pending 数 / 末次发布；每个 service 的 name / owner。查"谁在听、谁提供、为什么没人接"先看这里
 - `GET /api/runtime/methods` —— 面 worker 的方法表（正向 + 反向），**与上面的 interop 不是一张表**
-- `GET /api/plugins` / `GET /api/plugins/:id` / `GET /api/plugins/:id/extensions` —— 安装事实 + 该插件的注册项与 `interop` 切片（含 `rejected[]`、`registerError`）
+- `GET /api/plugins` / `GET /api/plugins/<key>` / `GET /api/plugins/<key>/extensions` —— 安装事实 + 该插件的注册项与 `interop` 切片（含 `rejected[]`、`registerError`；`<key>` = `piServer.key`）
 - `POST /api/extensions/reload` —— 重装插件运行期。**dev 实例必须打自己的端口**（`:3000`），CLI 的 `pi-server plugin reload` 默认找打包实例
 
 ### 生产可用但承载 debug 能力
@@ -265,7 +265,7 @@ curl -s localhost:3000/api/runtime/interop | jq '{topics: [.topics[] | {topic, o
 | 订阅方说没收到 | 该插件 `pending > 0` | 装载顺序问题：等发布方 `declare` 即自动接上；若一直 pending，说明发布方根本没声明 |
 | `call` 抛 `unknown service` | `services[]` 里没有这个名字 | 提供方没 `provide` / 被停用 / 前缀补错（短名由宿主补成 `<插件 id>.<名字>`） |
 | 有 service 但调用超时 | 提供方 handler 慢 | `services.call` 默认 5s；handler 里别做长等待 |
-| 改了插件代码不生效 | `reload` 返回的 `imports` 数没变 | ① dev 要打 `:3000` 的 reload；② bundled 的 server facet 跑**构建产物**，改 `src/*.ts` 后必须 `pnpm build:plugins` |
+| 改了插件代码不生效 | `reload` 返回的 `imports` 数没变 | ① dev 要打 `:3000` 的 reload；② 官方插件 server facet 跑构建产物，改 `src/*.ts` 后需在插件仓 `npm run build` 再发布/重装 |
 
 停用某插件后再看一眼 interop，是验证"撤销真的归零"最快的办法（它的 service 消失、它的 topic 退回未声明）。
 

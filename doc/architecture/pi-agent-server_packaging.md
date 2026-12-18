@@ -1,9 +1,9 @@
 # pi-agent-server Packaging & Distribution
 
-> 把 server + worker + bundled 插件 + 两份 SPA 聚合成一个 npm 分发包（**`@shinexsf/pi-server`**，命令名仍是 `pi-server`），
+> 把 server + worker + 两份 SPA 聚合成一个纯平台 npm 分发包（**`@shinexsf/pi-server`**，命令名仍是 `pi-server`），
 > 通过私有 registry + `npm install -g` 部署。
 >
-> 关联：OpenSpec change `cli-packaging`（私域），dev-journal（私域）
+> 关联：打包脚本 `scripts/build-cli.mjs` / `scripts/check-packaged.mjs` / `scripts/pack-manifest.mjs`。
 
 ## 目标
 
@@ -28,13 +28,12 @@ package/
     ├── server/               # 编译后 server
     │   ├── index.js
     │   ├── public/{ide,web}/  # Vue 3 SPA 构建产物
-    │   ├── plugins/          # bundled 插件（server/web/skills 三个装载点 + package.json）
     │   └── plugin-types/     # vendored .d.ts（`plugin check` 用）
     ├── worker/               # 编译后 worker
     │   └── index.js
-    ├── sources/              # 源码随包（apps/workers/packages 的 src + 插件全家 + 打包脚本 + manifest + lockfile）
+    ├── sources/              # 源码随包（apps/workers/packages 的 src + 打包脚本 + manifest + lockfile）
     └── node_modules/@pi-agent-platform/   # workspace 运行时包（见下）
-        └── {shared-types,api-types,ipc-protocol,sdk-integration,plugin-types,core,event-projection}/
+        └── {shared-types,api-types,ipc-protocol,sdk-integration,core,event-projection}/
 ```
 
 **不含**：
@@ -42,7 +41,6 @@ package/
 - `*.tgz`（产物）
 - `data.db*`（运行时数据）
 - `logs/`（运行时日志）
-- 插件的 `config.json` / `state/`（渠道连接凭据与运行期状态；发布前必须核对）
 - 参考项目源码 / 私人文档（不随仓库发布）
 - `dist/sources/` 只是"能读懂、能重建"的源码副本，不参与运行期解析
 - 渠道包的 `admin/`、`__tests__/`、`*.d.ts`、`*.map`（web 半部由 Vite 从 `src` 打进 SPA，server 从不加载）
@@ -79,24 +77,17 @@ pnpm pack:cli
 # = node scripts/build-cli.mjs
 ```
 
-**10 步**（`scripts/build-cli.mjs`，编号与脚本日志一致）：
+**10 步**（`scripts/build-cli.mjs`，编号与脚本日志一致；纯平台包，无随包插件步骤）：
 
-1. 清空 `cli/dist`，编译 CLI 自己（`pnpm --filter pi-server build`）
-2. 清空 server / worker 的 `dist`（tsc 不删旧产物，不清会把搬迁前的死文件打进包），
-   `pnpm -r build` 编译 server + worker + packages
+1. 清空 `cli/dist`，编译 CLI 自己（`pnpm --filter @shinexsf/pi-server build`）
+2. 清空 server / worker 的 `dist`（tsc 不删旧产物），`pnpm -r build` 编译 server + worker + packages（含契约包 `@shinexsf/pi-plugin-types` 的 `.d.ts`）
 4. SPA 构建（`pnpm build:ide` + `pnpm build:web`，copy 到 `server/public/`）
 5. 清空 `cli/dist/{server,worker,vendor,node_modules}`，copy `server/dist/` 到 `cli/dist/server/`
-5b. 打包 workspace 运行时包到 `cli/dist/node_modules/@pi-agent-platform/`（manifest 路径改写，
-   清单唯一来源 `scripts/pack-manifest.mjs` 的 `RUNTIME_PACKAGES`）
+5c. 打包 workspace 运行时包到 `cli/dist/node_modules/@pi-agent-platform/`（manifest 路径改写，清单唯一来源 `scripts/pack-manifest.mjs` 的 `RUNTIME_PACKAGES`）
 6. copy `server/public/{ide,web}/` 到 `cli/dist/server/public/`
 7. copy `worker/dist/` 到 `cli/dist/worker/`
-8b. 编译随包插件四个装载点的 `src/*.ts`（`scripts/build-plugins.mjs`，esbuild，**先编译再拷贝**），
-   然后 copy `platform/plugins/` 到 `cli/dist/server/plugins/`（排除 `src/`、`node_modules`、`*.ts`、`*.map`）
-8c. copy `plugin-types/*.d.ts` 到 `cli/dist/server/plugin-types/`（`plugin check` 要用）
-9a. 写 `cli/dist/build-info.json`（version / commit / dirty / builtAt / buildId）
-9a2. 拷源码到 `cli/dist/sources/`（逐包拷——整树拷会把 `packages/cli/dist` 包进目标，`cpSync` 直接报
-   "Cannot copy X to a subdirectory of self"）
-9b. **产物静态自检**（`scripts/check-packaged.mjs`），不过则 exit 1、不产 tgz
+8. copy `packages/plugin-types/dist/*.d.ts` 到 `cli/dist/server/plugin-types/`（`plugin check` 的 vendored 类型；`plugin-types` 不在 `RUNTIME_PACKAGES` 中，types-only）
+9. 写 `cli/dist/build-info.json`（version / commit / dirty / builtAt / buildId）→ 拷源码到 `cli/dist/sources/`（逐包拷，保持仓库内相对路径；整树拷会把 `packages/cli/dist` 包进目标导致 `cpSync` 报 "Cannot copy X to a subdirectory of self"）→ **静态自检**（`scripts/check-packaged.mjs`，不过则 exit 1、不产 tgz）
 10. `pnpm pack` 产出 tarball；文件名由包名推导（`@shinexsf/pi-server` → `shinexsf-pi-server-<ver>.tgz`）
 
 ## 产物静态自检
@@ -107,8 +98,8 @@ pnpm pack:cli
 
 | 规则 | 查什么 |
 |---|---|
-| `A.artifact` | `bin/pi-server.js`、`dist/bin.js`、`server/index.js`、`worker/index.js`、`public/{web,ide}/index.html` + `assets` 至少一个 `.js`、workspace 运行时包齐全 |
-| `B.pluginSkill` | 随包插件的 `skills/**/SKILL.md` 必须存在（漏了不会 degraded，只会静默少一份技能） |
+| `A.artifact` | `bin/pi-server.js`、`dist/bin.js`、`server/index.js`、`worker/index.js`、`server/plugin-types/*.d.ts`、`public/{web,ide}/index.html` + `assets` 至少一个 `.js`、workspace 运行时包齐全 |
+| `B.plugin` / `B.channel` | 产物**不得**出现 `server/plugins/`、`server/channels/`、`server/channels/manifest.json`（纯平台包；插件/渠道全部独立分发） |
 | `C.manifest` | cli `bin`/`main`、workspace 包 `main`/`exports` 目标文件存在 |
 | `D.relative` | 产物内相对导入指向存在的文件 |
 | `D.workspace` | `@pi-agent-platform/*` 必须解析到产物内目录（回落 monorepo symlink 也算失败） |
@@ -128,7 +119,7 @@ native binding 加载、运行期 `import.meta.url` 锚点是否指向正确目�
 |---|---|---|
 | 源码版本 | 各 workspace 包的 `version` | **锁步**：内部包不独立 bump（单体 tgz 只发一次，独立号只是标签） |
 | 契约版本 | `piServer.apiVersion` | 粗粒度（`"1"`）；插件与宿主的**平台兼容声明 `requires.platform` 尚不存在** |
-| 分发版本 | 主包 tgz / 插件包 | 主包两层：base（人控）+ `.N`（发布脚本递增）；插件从 `0.0.1` 起独立 semver |
+| 分发版本 | 主包 tgz / 契约包 / 插件包 | 主包两层：base（人控）+ `.N`（发布脚本递增）；契约包 `@shinexsf/pi-plugin-types` 与主包同版本锁步（先发契约包再发主包，双 dist-tag 同步）；插件从 `0.0.1` 起独立 semver |
 
 **两层版本规则**：base `0.0.2-alpha` 由人决定（跨越了多大的变更），序号 `.N` 由发布脚本每次 +1；
 发布版本**永远形如 `<base>.<N>`**。`npm version patch` 在 prerelease 上会丢掉 `-alpha` 后缀，所以只能走
@@ -168,7 +159,7 @@ native binding 加载、运行期 `import.meta.url` 锚点是否指向正确目�
 
 日常三步：`publish`（发一版到 registry）→ `install`（容器内探测可达的 registry 地址 → 写 `.npmrc` →
 `npm i -g --prefix /root/.pi/npm-global @shinexsf/pi-server@<ver>` → 重启）→ `verify`（health / models /
-agents / bundled 插件 / 插件路由 / 动作目录 / 版本）。
+agents / 插件列表（纯平台 0 个；安装后 npm 且 active）/ 插件路由 / 动作目录 / 版本）。
 
 六个非显然的坑：`wslc run` 没有 `--sleep`（常驻靠镜像 `CMD ["sleep","infinity"]`）；
 全局包必须装在数据卷前缀里，否则重建容器就丢；容器内端口要与发布映射一致；
@@ -243,19 +234,21 @@ function resolveX(): string {
 涉及文件：
 - `worker-pool.ts` 的 `resolveWorkerEntry()`
 - `config.ts` 的 `databasePath` / `attachmentsDir`
-- 插件装载器（`dist/server/plugins/` 目录即事实）与 `dist/server/public/`
+- 插件装载器（插件只来自 registry / `PI_SERVER_PLUGINS_DIR`，tarball 无随包插件）与 `dist/server/public/`
 - `index.ts` 的 `resolvePublicDir()`
 
 **为什么用 marker 而不是"看 cwd"**：
 - cwd 在 detached 进程下不可靠（PID 1 启动时 cwd 可能被重置）
 - marker 显式，比"猜你在不在打包态"安全
 
-## 渠道 / 插件打包策略
+## 渠道 / 插件分发策略
 
-渠道模型已退役：IM 已下沉为 bundled 插件，非 bundle 渠道与功能插件走「插件目录注册」。
-随包（bundled）插件的四个装载点由 `scripts/build-plugins.mjs` 把 `src/*.ts` 用 esbuild 编译成原生 ESM，
-**先编译再拷贝**进 `dist/server/plugins/<id>/`；非 bundle 插件不进 tgz，由用户自己安装。
-细节见文末「随包插件与插件类型」一节。
+渠道与功能插件**全部独立于平台包**：IM 是插件 `@shinexsf/plugin-im`，渠道插件是 `@shinexsf/plugin-channel-*`，功能插件（admin / scheduler / webhook / notifications / authoring / architecture 等）也都是独立 npm 包。
+平台 tarball 中 `dist/server/plugins/` 与 `server/channels/` 都不得存在（由 `check-packaged` 断言）。
+
+- 官方插件（`@shinexsf/plugin-*`）在独立插件仓（bundled-plugins）由 `scripts/build-plugins.mjs` 把各 facet 的 `src/*.ts` 编译成原生 ESM 后各自发布 npm；构建与发布都不经过平台打包脚本。
+- 本机 / 渠道 / 第三方插件在自己的仓库（本机插件仓 `plugins`）构建，作者提供 build script；安装走 `pi-server plugin install`（npm）或 `pi-server plugin add <dir>`（local）。
+- 插件必须在 `package.json` 声明 `piServer.key`，路由前缀 / 内部方法前缀 / namespace / 默认工具名前缀统一用它。
 
 ## 跨平台 native binding
 
@@ -275,7 +268,7 @@ function resolveX(): string {
 - 用 npm ≥ 11 安装/发布时 postinstall 可能被默认策略跳过 → 显式 `--allow-scripts=better-sqlite3,@google/genai,protobufjs`
   （后者是 `@google/genai` 的必需后置脚本，缺它会在运行时才炸）
 
-详细 workaround 见 [`packages/cli/README.md`](../../platform/packages/cli/README.md) 的 Troubleshooting 段。
+详细 workaround 见 [`packages/cli/README.md`](../../packages/cli/README.md) 的 Troubleshooting 段。
 
 ## 进程守护
 
@@ -321,23 +314,22 @@ CLI `stop` 命令：
 - 跨平台 CI（GitHub Actions Windows + Linux matrix，post-MVP）
 - 公开到 npmjs.com（保持私有 + 本地 tarball）
 
-## 随包插件与插件类型（change: plugin-mechanism-v2）
+## 插件类型与纯平台断言
 
-tarball 里多两样东西，**少一样都不会在 dev 态暴露**：
+tarball 里与插件相关的内容只有一项：
 
 | 路径 | 谁生成 | 缺了会怎样 |
 |---|---|---|
-| `dist/server/plugins/<id>/` | `build-cli` 的 step 8b（跑 `pnpm build:plugins` + 复制 `platform/plugins`） | 装载器扫不到随包插件 → 插件列表里静默少几项 |
-| `dist/server/plugin-types/*.d.ts` | step 8c（复制 `packages/plugin-types/dist`） | `pi-server plugin check` 写不进 vendored 类型 → 作者侧类型校验失效 |
+| `dist/server/plugin-types/*.d.ts` | step 8（复制 `packages/plugin-types/dist`） | `pi-server plugin check` 写不进 vendored 类型 → 作者侧类型校验失效 |
 
-`plugin-types` 是 **types-only** 包，因此**不在 `RUNTIME_PACKAGES` 里**（`dist` 下没有 `.js`，运行期谁都不 import 它）。它的 `.d.ts` 仍然要随包分发，供 `plugin check` 写入插件目录。
+`@shinexsf/pi-plugin-types` 是 types-only 包（随主包同版本发布，可作为插件仓 devDependencies 引用）；它**不在 `RUNTIME_PACKAGES` 里**（构建产物没有 `.js`，运行期谁都不 import 它），声明文件仍随 CLI 分发供 `plugin check` 写入插件目录。
 
 `check-packaged` 对应的断言：
 
 - **A**：`server/plugin-types/{index.d.ts,web.d.ts}` 存在
-- **B2**：每个随包插件有 `package.json` + `piServer.apiVersion` + 声明 facet 的入口 + `web/*.js` 产物
+- **B.plugin / B.channel**：产物不得出现 `server/plugins/`、`server/channels/`、`server/channels/manifest.json`（纯平台；插件与渠道全部走 npm 或 local 安装）
 
-打包态**极易漏掉的两处路径解析**（都踩过，dev 态被环境变量掩盖）：
+打包态**极易漏掉的两处路径解析**：
 
-1. `bundledPluginsDir` 默认值不能写死相对层级 —— 同一个文件在 dev 由 tsx 从 `src/` 跑、打包由 node 从 `dist/server/` 跑，差一层就静默找不到。现按**存在性**挑候选。
-2. 插件 web 资源目录解析必须走**插件快照**，不能只查 registry —— bundled 插件不进 registry。
+1. 插件只来自 registry（`pluginsDir`），不存在随包目录兜底（`bundledPluginsDir` 已删除）。
+2. 插件 web 资源目录解析走**插件快照**，路由段是内部 key（`piServer.key`），不是 npm 包名。

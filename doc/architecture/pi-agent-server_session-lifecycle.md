@@ -117,7 +117,7 @@ classDiagram
 ```
 
 - **消费层只碰 `Session` + `SessionRegistry`**；prompt-resolver / slash-commands / attachment-store 是 Session 背后的支撑细节
-- `session-channel-map`（渠道↔会话绑定）**留在 im-gateway**——Registry 不长渠道知识，消费方持 sessionId 值不持对象
+- `session-channel-map`（渠道↔会话绑定）**留在 IM 插件**（独立插件仓）——Registry 不长渠道知识，消费方持 sessionId 值不持对象
 
 ## 创建：两阶段
 
@@ -207,7 +207,7 @@ async function handlePrompt(sessionId: string, message: string, body: PromptRequ
 - **getSystemPrompt debug 读路径**：闭包 takeover state（创建时从 session base options eager seed + handler 每轮刷新）；seed 失败降级读公开 `session.systemPrompt` getter + warn；IPC 契约 `{text,length,source}` 不变，source 由 worker 本地配置判定
 - worker 同时经该 loader 注入 appendSystemPrompt / 资源过滤（extensions/skills/prompts override），自有 loader 必须手动 `await resourceLoader.reload()`（pi 契约：仅自建 loader 才自动 reload）
 
-**单实现（2026-09-30 起）**：`spawnPlaceholder` / `spawnAndCreate` 只有 `services/session.ts` 一份实现，且为**模块私有**——routes / capabilities / IM 网关一律经 `sessionRegistry()` 调用。改 systemPrompt 拼接或 cacheSystemPrompt 只改这一处，全部渠道（HTTP/IM）同时生效。依赖铁律：**核心代码不得 import im-gateway**（session-bridge 时代的反向依赖已清零）。
+**单实现（2026-09-30 起）**：`spawnPlaceholder` / `spawnAndCreate` 只有 `services/session.ts` 一份实现，且为**模块私有**——routes / 插件一律经 `sessionRegistry()` 或宿主 API 调用。改 systemPrompt 拼接或 cacheSystemPrompt 只改这一处，全部渠道（HTTP/IM）同时生效。依赖铁律：**核心代码不得 import 渠道插件实现**（session-bridge 时代的反向依赖已清零）。
 
 **两种场景走同一路径**：
 - 占位 sessionId + 第一条 prompt → INSERT + `session.hasRow = true`
@@ -337,17 +337,12 @@ WorkerEntry **只有进程事实**（child/pid/stderrTail/ready/spawnTime/pendin
 
 **SSE 终态通知**：worker 死（close / 崩溃 / 超时 / LRU / delete）→ pool `'crash'` → `registry.dispose` → 已订阅 listener 收到终止 → `GET /:id/events` 写 `session_disposed` 事件并**关流** → 浏览器 EventSource 自动重连，经 `track()` 挂到新对象。
 
-## 与 IM 网关关系
+## 与 IM 插件关系
 
-IM 网关创建的 session **不污染 `sessions` 表** — sessions 表本身不区分 web / IDE / IM 来源。IM 网关**自己维护** `Map<sessionId, SessionMeta>` 用于 idle timeout 跟踪。
-
-IM 网关与本 session-lifecycle 的交互点：
-- 共享 `services/session.ts` 的 `SessionRegistry`（routes/sessions.ts 和 IM 网关都经 `sessionRegistry()` 调用，单入口避免重复）
-- IM 网关的 `routeAndSpawn` / `host.ensureSession` 都委托 `im-gateway/ensure-session.ts` 的共享实现（A/B/B2/C 四态单一代码路径），不走本文件描述的 HTTP API
-- IM 网关**不**写 `status='archived'`（即使 worker 被 kill）— sessions 表保持 status='active'，IM 网关自己跟踪会话生命周期
-- IM session idle timeout（30 分钟）由 IM 网关自己的扫描器处理，不修改 server 现有的 placeholder scanner
-
-IM 网关的细节详见 [`pi-agent-server_im-gateway.md`](pi-agent-server_im-gateway.md) 的 D16（idle timeout）和 D5（/new 命令）。
+IM（`@shinexsf/plugin-im` 与渠道插件）是独立插件，不在平台仓内：
+- 创建的 session **不污染 `sessions` 表** — sessions 表本身不区分 web / IDE / IM 来源；IM 插件自己维护 `sessionId → 渠道元数据` 映射用于 idle timeout 跟踪
+- 与内核只通过宿主 API / `SessionRegistry` 交互：不绕过 registry 直接 spawn，也不直接碰 worker-pool
+- IM idle timeout（30 分钟）由 IM 插件自己的扫描器处理，不修改平台 placeholder scanner；插件细节见插件仓文档
 
 ## 相关文档
 

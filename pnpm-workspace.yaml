@@ -1,0 +1,13 @@
+packages:
+  - 'apps/*'
+  - 'workers/*'
+  - 'packages/*'
+allowBuilds:
+  '@google/genai': true
+  # better-sqlite3 显式 **false**：13.x 是 N-API 插件、`gypfile: false`、预编译产物随 npm 包
+  # 一起发（prebuilds/<platform>-<arch>.node），根本不需要构建。写成 true 会让 pnpm 强行
+  # 跑一次隐式 node-gyp（要 python3 + build-essential），不写又会报 ERR_PNPM_IGNORED_BUILDS。
+  better-sqlite3: false
+  esbuild: true
+  protobufjs: true
+  vue-demi: true

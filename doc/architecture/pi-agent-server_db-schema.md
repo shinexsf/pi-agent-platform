@@ -128,7 +128,7 @@ interface AgentConfig {
 
   // 已退役（读路径会丢弃，不会再写回）：
   //   serverBuiltinTools  → 工具归属改为"插件是否生效"
-  //   serverBuiltinSkills → 随包 skill 改由 bundled 插件自带 skills/
+  //   serverBuiltinSkills → 插件自带 skills/（官方 skill 插件为 @shinexsf/plugin-authoring）
   //   capabilities        → 方法级授权是假闸门（见 admin 文档）
 }
 ```
@@ -196,8 +196,8 @@ session 创建时**完整复制** agent 配置到 sessions.config。session 整�
 
 | 表 | 归属 | DDL 拥有者 |
 |---|---|---|
-| ~~`channels_wechat`~~ | ~~`platform/channels/channel-wechat/`~~ | **已退役**（渠道改为非 bundle 插件，连接信息在文件里） |
-| ~~`channels_qq`~~ | ~~`platform/channels/channel-qq/`~~ | **已退役**（同上） |
+| ~~`channels_wechat`~~ | ~~旧渠道包~~ | **已退役**（渠道改为独立插件 `@shinexsf/plugin-channel-wechat`，连接信息在文件里） |
+| ~~`channels_qq`~~ | ~~旧渠道包~~ | **已退役**（渠道改为独立插件 `@shinexsf/plugin-channel-qq`，同上） |
 
 > **MVP 简化**:QQ 群聊 / bindings / per-route 配置推迟，`channels_qq_routes` 表 MVP **不创建**。群聊支持时再加。
 
@@ -211,7 +211,7 @@ session 创建时**完整复制** agent 配置到 sessions.config。session 整�
 - 加 / 删渠道不需要修改主包 db/init.ts
 - 各渠道字段独立演进（微信 `storage_dir` / QQ `app_id` + `app_secret` 等无共享字段）
 
-**会话生命周期**:渠道表里的 `current_session_id` 是渠道级状态（哪个 chat 跟到哪个 session），不属于 sessions 表。IM 网关 session idle timeout 走**内存 Map**（不动 sessions 表）。详见 `pi-agent-server_im-gateway.md` 的 D16 段。
+**会话生命周期**:渠道表里的 `current_session_id` 是渠道级状态（哪个 chat 跟到哪个 session），不属于 sessions 表。IM 网关 session idle timeout 走**内存 Map**（不动 sessions 表）。详见 `` 的 D16 段。
 
 ## attachments 表
 
@@ -306,5 +306,5 @@ export function normalizePath(p: string): string {
 ## 相关文档
 
 - [`pi-agent-server_session-lifecycle.md`](pi-agent-server_session-lifecycle.md) —— 配置管理策略
-- [`pi-agent-server_admin.md`](pi-agent-server_admin.md) —— 平台管理动作（原 `capabilities` 的 8 个方法）
-- [`pi-agent-server_im-gateway.md`](pi-agent-server_im-gateway.md) —— IM 网关 + 渠道包自管表说明
+- [``]() —— 平台管理动作（原 `capabilities` 的 8 个方法）
+- [``]() —— IM 网关 + 渠道包自管表说明

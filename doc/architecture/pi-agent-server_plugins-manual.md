@@ -9,7 +9,7 @@
 # 一个最小插件：只提供一个配置页
 mkdir -p my-plugin/server && cd my-plugin
 cat > package.json <<'EOF'
-{ "name": "my-plugin", "version": "0.1.0", "type": "module", "piServer": { "apiVersion": "1" } }
+{ "name": "my-plugin", "version": "0.1.0", "type": "module", "piServer": { "apiVersion": "1", "key": "my-plugin" } }
 EOF
 cat > server/index.js <<'EOF'
 export default {
@@ -31,11 +31,20 @@ pi-server plugin add .        # 登记 + 触发装载
 
 刷新浏览器：顶层导航多出「我的插件」，点进去就是 `web/page.js` 渲染的内容，URL 是 `/my-plugin`。
 
+> **插件内部 key（0.0.3+）**：每个插件在 `package.json` 的 `piServer.key` 里**自声明**一个内部 key
+> （格式 `^[a-z0-9][a-z0-9-]{0,63}$`，例如 `im` / `admin` / `channel-qq`）。它同时用作：
+> **HTTP 路由前缀**（`/api/p/<key>/...`、`/plugins/<key>/web/...`、`/api/plugins/<key>`）、
+> **内部方法前缀**（`<key>.<action>`、反向 IPC `plugin:<key>`）、**namespace / 默认工具名前缀**
+> （`<key>__<action>`、默认 tool namespace `<key>`）。插件 id 仍是 npm 包名（用于安装、`config.plugins`、DTO）。
+> key 自声明、非全局唯一：装载时若多个已登记插件声明同一 key，**先登记的先占**，后者判 `degraded`（reason 写明冲突）；
+> `plugin add` 发现冲突会 warn。key 缺失/非法同样判 `degraded`。
+> 契约类型包为 `@shinexsf/pi-plugin-types`（devDependency，仅 `import type`，与 pi-server 同版本）。
+
 ## 1. 目录与 `package.json`
 
 ```
 my-plugin/
-├── package.json          ← 只放两行元数据（见下）
+├── package.json          ← 只放 piServer 元数据（见下）
 ├── server/               ← ① 装载点：目录存在即声明
 │   └── index.js          export default { init(host), dispose?() }
 ├── worker/               ← ②
@@ -47,19 +56,20 @@ my-plugin/
 │   └── panel.js
 ├── skills/               ← 数据目录（不是 facet）：插件生效即注入，不占 agent 配置项
 │   └── my-skill/SKILL.md  ← front matter 必须有 name / description
-│                           只有 skills/ 的插件也合法（判 active），见 bundled 的 plugin-authoring
+│                           只有 skills/ 的插件也合法（判 active），见官方插件 `plugin-authoring`
 └── types/plugin-types/   ← `plugin check` 写入的 vendored 类型（不要手改、不要提交进 git）
 ```
 
-`package.json` 只有两项是平台认的：
+`package.json` 的 `piServer` 只有三项是平台认的：
 
 ```json
 {
-  "name": "my-plugin",
+  "name": "@demo/my-plugin",
   "version": "0.1.0",
   "type": "module",
   "piServer": {
     "apiVersion": "1",
+    "key": "my-plugin",
     "requires": { "plugins": { "some-pi-extension": "^1.0.0" } }
   }
 }
@@ -68,6 +78,7 @@ my-plugin/
 | 字段 | 语义 |
 |---|---|
 | `piServer.apiVersion` | 平台契约版本。**必须写在 `package.json`**（装载器要**不执行你的代码**就判掉不兼容的包） |
+| `piServer.key` | **内部 key**（必填，`^[a-z0-9][a-z0-9-]{0,63}$`）。HTTP 路由前缀 `/api/p/<key>/...`、内部方法前缀 `<key>.<action>`、namespace、默认工具名 `<key>__<action>` 都用它。自声明非全局唯一：同 key 冲突装载时先登记先占、后者判 `degraded` |
 | `piServer.requires.plugins` | 依赖的**pi 原生插件**（包名 → semver）。只做校验：未安装、或该 agent 没启用 → 你的插件不装载，平台**不会**替你勾选 |
 
 `piServer.facets` 这类声明式配置**已删除**：facet 由目录存在性表达，行为由代码默认导出表达。两者之外不设第三套真相。
@@ -89,7 +100,7 @@ export default {
     host.ui.slot({ slot: 'chat.rail.right', id: 'my-panel', title: '我的面板', component: 'panel' });
 
     // R9' 局部挂载点（插件空间）：你**自己当宿主**时定义的点位，别的插件往里注册
-    //     命名式样 <宿主插件id>.<区域>.<动作>；平台只校验形态，不要求你声明
+    //     命名式样 <宿主 key>.<区域>.<动作>；平台只校验形态，不要求你声明
     host.ui.slot({ slot: 'im.channel.create', id: 'qq-create', title: 'QQ', component: 'create' });
 
     // R10 工具卡接管
@@ -105,12 +116,12 @@ export default {
       badge: { endpoint: '/unread-count' },
     });
 
-    // R2 HTTP 端点：挂在 /api/p/<插件 id>/ 下
+    // R2 HTTP 端点：挂在 /api/p/<key>/ 下
     host.http.route({ method: 'GET', path: '/stats', handler: async (req) => ({ json: { ok: true } }) });
     host.http.route({ method: 'POST', path: '/webhooks/*', handler: (req) => ({ json: { raw: req.path } }) });
     host.http.route({ method: 'GET', path: '/item/:id', handler: (req) => ({ json: { id: req.params.id } }) });
 
-    // R3 反向方法：worker → 你（完整名 plugin.<你的 id>.<name> 由宿主拼）
+    // R3 反向方法：worker → 你（完整名 <你的 key>.<name> 由宿主拼）
     host.methods.handle('sendFile', async ({ filePath }) => { /* ... */ });
 
     // R4 表迁移（幂等；平台记台账，卸载时提示"留下的表"）
@@ -130,7 +141,7 @@ export default {
     // R5 正向方法：master 或浏览器可以通过 sessions.call(会话, '<id>.scan', args) 调到你
     bridge.registerMethod?.('scan', async (params) => ({ scanned: params }));
     bridge.emit('ready', { at: Date.now() });          // 上行事件（无回执，可丢）
-    bridge.call?.('notifications.post', [{...}]);      // 调反向方法（名字空间 = <pluginId>.<name>）
+    bridge.call?.('notifications.post', [{...}]);      // 调反向方法（名字空间 = <key>.<name>）
   },
 };
 ```
@@ -186,6 +197,7 @@ export function mount(el, host) {
 
 **硬约束**：
 
+- `host.pluginId` 是完整 npm 包名，`host.key` 是插件内部 key；`host.api.*` 自动把请求拼到 `/api/p/<key>` 前缀，只有自己拼跨插件 URL 时才用 `host.key`
 - 产物必须是**原生 ESM**，且**不含裸说明符**（浏览器没有 import map，`import 'vue'` 只会在挂载时失败）
 - 不得 import node 内建；不得写全局 CSS 选择器、不得 teleport 到 `el` 之外
 - 所有 DOM 落在 `el` 之内；边界两侧只交换普通 JSON / 回调 / DOM 节点
@@ -208,7 +220,7 @@ const mine = (exts.surfaces ?? [])
 
 for (const s of mine) {
   try {
-    const mod = await import(s.url);            // ← url 由服务端给，别自己拼 /plugins/<id>/web/...
+    const mod = await import(s.url);            // ← url 由服务端给，别自己拼 /plugins/<key>/web/...
     const dispose = mod.mount(container, { done(), cancel(), fail(msg) {} });
   } catch (err) {
     container.textContent = `组件加载失败：${err.message}`;   // ← 一个提供方崩，不能把宿主页打白
@@ -218,11 +230,11 @@ for (const s of mine) {
 
 三条硬约定：
 
-1. **装载地址只用 `url`**：`/plugins/<id>/web/<file>.js` 这条规则只许存在于服务端
+1. **装载地址只用 `url`**：`/plugins/<key>/web/<file>.js` 这条规则只许存在于服务端
 2. **失败隔离**：`try/catch` + 区块内错误文案；其余区块照常
 3. **卸载归你**：离开页面 / 弹窗关闭 / `plugin reload` 后重拉时，调 `mount` 返回的清理函数
 
-槽位名两空间（平台空间闭合 / 插件空间 `<pluginId>.<name>`，`chat` 与 `__core__` 是保留前缀）见 `plugins-runtime.md`。
+槽位名两空间（平台空间闭合 / 插件空间 `<key>.<name>`，`chat` 与 `__core__` 是保留前缀）见 `plugins-runtime.md`。
 
 
 ## 3. 宿主能力面（`host`）
@@ -258,11 +270,11 @@ host.actions.define({
   'task.create': {
     params: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] },
     handler: async (params, ctx) => { /* ctx.sessionId 是调用方会话；ctx.caller 是调用方身份 */ },
-    reverse: true,        // 默认 true：注册 <id>.task.create（自己 worker 能调）
+    reverse: true,        // 默认 true：注册 <key>.task.create（自己 worker 能调）
     scope: 'own',         // 默认 own：只有 owner 的 worker 能调；'public' 才跨插件
     service: false,       // 默认 false：true 则进 host.services 目录（别的插件能 call）
     tool: null,           // 默认 null：给了就自动注册成 pi 工具（模型可见）
-    http: null,           // 默认 null：给了就挂 POST /api/p/<id>/<path>（外部可达）
+    http: null,           // 默认 null：给了就挂 POST /api/p/<key>/<path>（外部可达）
   },
 });
 ```
@@ -282,7 +294,7 @@ host.actions.define({
 - `tool` 存在 ⇒ `reverse !== false`（工具在 worker 里跑，只能经反向方法回到 handler）；`http` **不依赖** `reverse`（主进程直调 handler）
 - `deferred`（缺省 `exposure`）的工具**必须**配 `tool_search`，否则模型完全看不见它 —— 平台会在 spawn 时 warn。`deferred` 工具禁止配 `promptSnippet` / `promptGuidelines`（激活会重建 system prompt、破前缀缓存）
 
-工具名缺省 `<id>__<action 点→下划线>`，`namespace.name` 缺省插件 id。重名时平台**不注册 + warn**（pi 自己的工具表是静默先到先得，这里反过来：可发现、不改名）。
+工具名缺省 `<key>__<action 点→下划线>`，`namespace.name` 的 namespace 缺省就是 `<key>`。重名时平台**不注册 + warn**（pi 自己的工具表是静默先到先得，这里反过来：可发现、不改名）。
 
 **一个工具多个 mode 也能绑动作**：约束只是「一个工具 ↔ 一个动作」，不要求「一个动作只做一件事」。
 声明一个 dispatcher 动作 + `tool.name` 覆盖派生名即可（`scheduler` 的 `schedule_task`、
@@ -302,11 +314,11 @@ host.actions.define({
 | 缺了 | 正常态（`delivered: 0`） | **错误**（`unknown service`） |
 | handler 抛错 | 吞掉，只计入 `failed` | **抛给调用方** |
 | 声明方式 | `bus.declare(topic, { declaredBy })` | `services.provide(name, fn)` 或动作的 `service: true` |
-| 命名 | `<插件 id>.<类别>`（如 `scheduler.run.failed`） | 短名，宿主补全成 `<插件 id>.<资源>.<动作>`（如 `scheduler.task.list`） |
+| 命名 | `<key>.<类别>`（如 `scheduler.run.failed`） | 短名，宿主补全成 `<key>.<资源>.<动作>`（如 `scheduler.task.list`） |
 
 ### 三条硬规则
 
-1. **topic / 服务名前缀 MUST 是本插件 id** —— 声明权与所有权因此天然一一对应，冒名不可能
+1. **topic / 服务名前缀 MUST 是本插件 key**（`piServer.key`） —— 声明权与所有权因此天然一一对应，冒名不可能
 2. **owner 双向受控**：`declaredBy: 'publisher'` 的 topic 只有声明者能 `publish`（防冒名），任何插件能 `subscribe`（广播）；`declaredBy: 'subscriber'` 的 topic 只有声明者能 `subscribe`（防抢单），任何插件能 `publish`（能力地址）
 3. **事件处理器里不要做等待型工作** —— `publishAndWait` 会等最慢的订阅者（head-of-line block），重型逻辑应该由订阅方自己起异步任务，或改用 `services.call`
 
@@ -344,7 +356,7 @@ const n = await host.services.call('notifications.unread', {});
 
 | 约束对象 | 该不该硬 | 现状 |
 |---|---|---|
-| 能力面（能拿到什么） | 硬：少、带类型、带版本 | 六个 `host` 面 + vendored 类型 |
+| 能力面（能拿到什么） | 硬：少、带类型、带版本 | 八个 `host` 面 + `dataDir` + vendored 类型 |
 | 生命周期（何时存在） | 硬：作者能依赖才能做产品 | 装载/卸载四步、`?v=` 破 ESM 缓存 |
 | 资源回收（干了什么） | **该硬，目前半自愿** | 注册面有 disposer 账本；`mount()` 里的 DOM / 样式 / 监听只能靠插件返回的清理函数 |
 | 构图形态（长什么样） | 软 | 槽位只给容器，画什么由插件决定 |
@@ -401,12 +413,13 @@ plugins/<id>/
 ```
 
 ```bash
-pnpm build:plugins:local              # platform/ 下；= scripts/build-local-plugins.mjs
-pnpm build:plugins:local channel-qq   # 只编一个
+# 在插件仓里构建（平台仓不替插件编译）
+npm run build        # 官方插件：bundle server/web/extension facet → 原生 ESM
+npm run build:web    # 本机插件：web-src/ → web/
 ```
 
 约定只有一句「`web-src/package.json` 有 `build` script 且产物落到 `../web/`」，工具链随意（esbuild / vite / rollup）。
-**平台不替第三方插件编译**（bundled 插件才由 `build-plugins.mjs` 编）：否则 esbuild 会从 devDependency 变成运行时依赖，
+**平台不替第三方插件编译**（官方插件由 bundled-plugins 仓的 `build-plugins.mjs` 编）：否则 esbuild 会从 devDependency 变成运行时依赖，
 还要处理别人的 tsconfig / alias / target。
 
 两个必须知道的点：
@@ -423,28 +436,28 @@ pi-server plugin check .     # 写入 types/plugin-types/{index.d.ts,web.d.ts,ts
 作者的 `tsconfig.json`：
 
 ```json
-{ "compilerOptions": { "paths": { "@pi-agent-platform/plugin-types": ["./types/plugin-types/index.d.ts"] } } }
+{ "compilerOptions": { "paths": { "@shinexsf/pi-plugin-types": ["./types/plugin-types/index.d.ts"] } } }
 ```
 
 写法：
 
 ```ts
-import type { PluginDefinition } from '@pi-agent-platform/plugin-types';
+import type { PluginDefinition } from '@shinexsf/pi-plugin-types';
 export default { init(host) { /* ... */ } } satisfies PluginDefinition;
 ```
 
-为什么不用 `peerDependencies`：`@pi-agent-platform/plugin-types` 是 private 包，不在 npm registry 上 —— `npm i` 必然失败。类型以**文件**交付，文件里带版本常量，`plugin check` 会与平台版本比对（防止你照着过期类型写）。
+类型有两种等价获取方式：插件仓可在 devDependencies 里引用公开的 `@shinexsf/pi-plugin-types`（与 `@shinexsf/pi-server` 同版本锁步、types-only），或直接使用 `plugin check` 写入的 `types/plugin-types/` vendored 文件；`plugin check` 会校验类型版本，防止照着过期类型写。运行期仍然禁止 import 它（非 `import type` 会被拒绝）。
 
-`plugin-types` 是 **types-only**：它没有任何运行期导出。产物里出现 `import '@pi-agent-platform/plugin-types'`（非 `import type`）会被 `plugin check` 拒绝。
+`plugin-types` 是 **types-only**：它没有任何运行期导出。产物里出现 `import '@shinexsf/pi-plugin-types'`（非 `import type`）会被 `plugin check` 拒绝。
 
 ## 5. 自查与调试
 
 ```bash
 pi-server plugin check <dir>     # 入口存在 / ESM / 说明符 / web 产物 / 类型版本
-pi-server plugin list            # id / version / source(bundled|user) / status / facets / dir
+pi-server plugin list            # id / key / version / source(npm|local) / status / facets / dir
 pi-server plugin reload          # 让运行中的 server 重装插件（不重启）
 pi-server plugin disable <id>    # 停用（保留数据）
-pi-server plugin remove <id>     # 卸载（bundled 写墓碑；用户插件删登记，--purge 才删目录）
+pi-server plugin remove <id>     # 卸载（删登记；--purge 才删安装目录，数据表保留）
 ```
 
 REST：
@@ -452,31 +465,32 @@ REST：
 | 端点 | 看什么 |
 |---|---|
 | `GET /api/plugins` | 所有插件的状态、facet 探测结果 |
-| `GET /api/plugins/:id/extensions` | 你注册了什么，**以及被拒了什么**（`rejected` 带原因） |
+| `GET /api/plugins/<key>/extensions` | 你注册了什么，**以及被拒了什么**（`rejected` 带原因）；`<key>` = `piServer.key` |
 | `GET /api/extensions` | 全局页面（已带导航字段） |
 | **`GET /api/runtime/interop`** | **你声明/订阅的 topic 与提供的 service 在不在表里**（谁在听、有没有 pending、有没有人提供） |
 | `GET /api/sessions/:id/extensions` | 该会话的槽位 / 工具卡 |
-| `GET /api/p/<id>/...` | 你自己的端点 |
+| `GET /api/p/<key>/...` | 你自己的端点 |
 
 生效时机：**server facet 立即**（`plugin reload` 或 registry 变化）；**worker / pi 扩展等下次 spawn**；**浏览器刷新**。
 
 ## 6. 打包与分发
 
 - **第三方**：自己编译 web 产物（平台不替你编译），发布 `.js`
-- **随包（bundled）**：仓库 `platform/plugins/<id>/web/src/*.ts`，`pnpm build:plugins` 编译成 `web/*.js`；`check-packaged` 会断言产物存在
+- **官方插件**：在独立插件仓（bundled-plugins）由 `scripts/build-plugins.mjs` 编译成 `web/*.js` 后发布；platform 包不再携带插件
 - 安装：本地目录 → `pi-server plugin add <dir>`；**没有**网页安装入口
 
 ## 7. 已知坑
 
 | 症状 | 原因 |
 |---|---|
-| 插件列表里没有、也没有报错 | 用户插件必须登记（`plugin add`）；bundled 靠目录存在，落在错误的 `PI_SERVER_BUNDLED_PLUGINS_DIR` 下就不会被扫到 |
+| 插件列表里没有、也没有报错 | 插件必须登记到 `pluginsDir` 的 `registry.json`（`plugin install` / `plugin add`）；实例读的是别的 `PI_SERVER_PLUGINS_DIR` 时看不到 |
 | `degraded`：`apiVersion` 不匹配 | `package.json` 的 `piServer.apiVersion` 与平台不一致（版本号写对了才能被装载） |
+| `degraded`：`key` 缺失/非法/冲突 | 必须在 `package.json` 的 `piServer.key` 声明合法内部 key；同 key 冲突时按 registry 顺序先登记先占，后者被判 degraded（reason 写明 owner） |
 | 注册项进了 `rejected` | 重名 / 未定义槽位 / `*` 位置不合法 / web 入口文件不存在 —— 原因字段写清了 |
 | 改了代码没生效 | 插件**代码**变化不会被文件监听捕获，跑 `pi-server plugin reload`；worker/pi 扩展还要等下次 spawn。浏览器侧的 `web/*.js` 不用管缓存（`?v=<rev>` 自动变），但要刷新页面才会重新挂载 |
-| 改了代码没生效（**dev 实例**） | `plugin reload` 这条 CLI **默认打打包实例**，不是你的 dev 端口 —— dev 要 `curl -X POST :3000/api/extensions/reload`（或重启 dev）。随包插件的 `server` facet 跑的是**构建产物**，改 `server/src/*.ts` 后必须 `pnpm build:plugins`，否则旧代码会拿新签名静默失败 |
-| 发布了事件但对方没收到 | 先看 `/api/runtime/interop`：① topic 不在表里 = 你没 `declare`（或前缀不是自己 id → `invalid-topic`）；② 你在表里、订阅数 0 = 没人订阅（正常态）；③ 对方侧 `pending > 0` = 它比你先装载，等你 `declare` 后自动接上 |
-| `services.call` 抛 `unknown service` | 名字是 `<提供方 id>.<名字>`；`provide` 写短名（宿主补前缀），`call` 必须写全名。提供方停用后立刻变 `unknown service`（这是验证撤销是否归零的最快办法） |
+| 改了代码没生效（**dev 实例**） | `plugin reload` 这条 CLI **默认打打包实例**，不是你的 dev 端口 —— dev 要 `curl -X POST :3000/api/extensions/reload`（或重启 dev）。官方/本机插件的 `server` facet 跑的是**构建产物**，改 `server/src/*.ts` 后在对应插件仓重新构建（官方仓 `npm run build` / 本机仓 `npm run build:web`），否则旧代码会拿新签名静默失败 |
+| 发布了事件但对方没收到 | 先看 `/api/runtime/interop`：① topic 不在表里 = 你没 `declare`（或前缀不是自己 key → `invalid-topic`）；② 你在表里、订阅数 0 = 没人订阅（正常态）；③ 对方侧 `pending > 0` = 它比你先装载，等你 `declare` 后自动接上 |
+| `services.call` 抛 `unknown service` | 名字是 `<提供方 key>.<名字>`；`provide` 写短名（宿主补前缀），`call` 必须写全名。提供方停用后立刻变 `unknown service`（这是验证撤销是否归零的最快办法） |
 | 页面白屏、导航有项 | web 产物 404：检查 `web/<component>.js` 是否真的存在（`plugin check` 会红） |
 | 详情页白屏，报 `undefined … 'params'` | **平台不给 `mount()` 传路由参数**：签名只有 `(el, host)`。页面注册成 `/x/:id` 后，id 要自己从 `location.pathname` 取最后一段（`new` 之类特殊值自己约定）。typecheck 拦不住（模块导出边界是 `any`） |
 | 顶层注册导致整个插件被拒 | `import()` 后平台断言"注册增量为 0"，注册只能发生在 `init()` 里 |
@@ -485,14 +499,14 @@ REST：
 | 声明了 `skills/` 但不生效 | 目录结构必须是 `skills/<name>/SKILL.md`，且 frontmatter 有 `name`/`description`；`plugin check` 会红 |
 | 只有 `skills/` 的插件被判 degraded | 老版本会（"没有 facet"）；现在 skill 也算可加载内容。若仍 degraded，看 `reason` 是不是"既没 facet 也没 skills"（skills 目录里必须有子目录）|
 | 动作写了 `tool` 但模型看不见 | 缺省 `exposure: 'deferred'`，要靠 `tool_search` 才能被搜到 —— 会话的 `builtinTools` 里没勾 `tool_search` 时平台会在 spawn 日志里 warn。想常驻就用 `exposure: 'direct'` |
-| 动作工具名冲突 | 平台不注册 + warn（不静默改名）。工具名缺省 `<id>__<action>`，两个插件不会撞，撞的多半是同一插件内手写了 `tool.name` |
+| 动作工具名冲突 | 平台不注册 + warn（不静默改名）。工具名缺省 `<key>__<action>`，两个插件（key 不同）不会撞，撞的多半是同一插件内手写了 `tool.name` |
 
 ## 8. 完整参考
 
-随包示例（`plugin add` 直接可用）：
+官方插件 `@shinexsf/plugin-authoring` 的 skill 内附示例（`plugin add` 直接可用）：
 
-- `plugins/plugin-authoring/skills/pi-plugin-authoring/examples/hello-plugin` —— 最小集（server + web）
-- `plugins/plugin-authoring/skills/pi-plugin-authoring/examples/kitchen-sink` —— 四类 facet 全景（含 `bus.declare` / `services.provide` / `actions.define`）
+- `skills/pi-plugin-authoring/examples/hello-plugin` —— 最小集（server + web）
+- `skills/pi-plugin-authoring/examples/kitchen-sink` —— 四类 facet 全景（含 `bus.declare` / `services.provide` / `actions.define`）
 
 inline 插件通道见 `workers/session-worker/src/inline-plugins.ts`（`INLINE_PLUGINS`，目前为空 —— 唯一那条 `sendFileToUser` 已随 `im` 插件迁到动作）：它演示了"声明 → 注入"的完整形状，也是"实现方在平台代码里、且不该由 agent 开关控制"时的写法。
 `admin` 是"平台代码 + 可停用"的范例：8 个动作一份 handler，四个投影全开。

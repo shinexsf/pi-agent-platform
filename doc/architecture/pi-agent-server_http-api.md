@@ -47,7 +47,7 @@
 | **`/api/sessions/import-from-file`** | **POST** | **关联外部 pi session 文件入库**（读 .jsonl 头部拿 sessionId，snapshot agent 配置建 row；不 spawn worker）。body: `{ agentId, piSessionPath, title? }`。Idempotent（id 冲突返已存在 row） | master |
 | **`/api/models`** | **GET** | **全局 model registry**（IDE Add-Agent 对话框下拉用） | master |
 | **`/api/runtime/actions`** | **GET** | **动作目录**：每条一份 handler 的暴露面（`scope` / `reverse` / `service` / `hasTool` / `http` / `hasParams`）——见 [plugins-runtime](pi-agent-server_plugins-runtime.md) | master |
-| **`/api/p/:pluginId/:path`** | **POST** | **动作的 HTTP 面**：动作声明 `http` 时自动挂上（精确路径、body = params、200/400/404/500）。全局开关默认关（`PI_SERVER_ACTION_HTTP=1`），关闭时一律 404 | 插件 |
+| **`/api/p/<key>/<path>`** | **POST** | **动作的 HTTP 面**：动作声明 `http` 时自动挂上（精确路径、body = params、200/400/404/500）。全局开关默认关（`PI_SERVER_ACTION_HTTP=1`），关闭时一律 404；`<key>` = 插件 `piServer.key` | 插件 |
 
 **两阶段流程**（v2）：
 1. 客户端打开新对话 → `POST /api/sessions/agents/:agentId` → **master 生成 sessionId + spawn placeholder worker + 调 listCommands/listAvailableModels** → 返回 `{ sessionId, agentId, commands[], models[] }`（**sessions 表未写**）
@@ -111,25 +111,27 @@ interface SessionContextDTO {
 
 **两类信息别弄混**：`/api/plugins*` 是**安装事实**（只读、与装载无关），**不含任何运行期注册项**；菜单/页面/端点/槽位/工具卡片全部从下面四个 `extensions` / `p` 端点拿。
 
+**身份约定**：插件 id 是完整 npm 包名（如 `@shinexsf/plugin-im`），`key` 是插件自声明的 `piServer.key`（如 `im`）。路由前缀、资源 URL、页面路径一律用 `<key>`；`/api/extensions` 与插件 DTO 同时带 `pluginId`（或 `id`）与 `key`。所有插件只来自 registry（`source: npm | local`），平台包不携带随包插件。
+
 | 端点 | 方法 | 说明 |
 |---|---|---|
 | `/api/plugins` | GET | registry 快照（`status` / `version` / `detail` / `declared` / `registered`）；**全局视图，不含注册项** |
 | `/api/plugins/reload` | GET | 手工失效内存快照（registry 变更也会被 `fs.watch` 自动失效） |
-| `/api/plugins/:id` | GET | **单插件详情**：`plugin`（含 `declaredFacets` / `switches` / `loadedFacets` / `entries`）+ `entryPoints` + `dependencies`（依赖安装三态）+ `manifestPath` + `registryEntry`；未知 id → 404 |
-| `/api/plugins/:id/extensions` | GET | 该插件的全部注册项（`menus` / `pages` / `routes` / `surfaces` / `toolCards`）+ `rejected[]` + `registerError` + **`interop`**（该插件声明/订阅的 topic、提供的 service）；未装载 → 空集合（不 404） |
+| `/api/plugins/<key>` | GET | **单插件详情**：`plugin`（含 `key` / `declaredFacets` / `switches` / `loadedFacets` / `entries`）+ `entryPoints` + `dependencies`（依赖安装三态）+ `manifestPath` + `registryEntry`；`<key>` = `piServer.key`，未知 → 404 |
+| `/api/plugins/<key>/extensions` | GET | 该插件的全部注册项（`menus` / `pages` / `routes` / `surfaces` / `toolCards`）+ `rejected[]` + `registerError` + **`interop`**（该插件声明/订阅的 topic、提供的 service）；未装载 → 空集合（不 404）；`<key>` = `piServer.key` |
 | `POST /api/extensions/reload` | 重装插件运行期（`pi-server plugin reload`）；**不重启 server** |
 | `/api/extensions` | GET | **全局**注册项聚合：`menus[]`（`{pluginId, def}`，已排序）+ `pages[]` + **`revs`**（每插件 `web/` 版本串，浏览器侧拼 `?v=` 破 ESM 缓存）；web 端导航唯一入口 |
 | **`/api/runtime/interop`** | GET | **插件互操作全表**：`topics[]`（topic / owner / `declaredBy` / 订阅数 / pending / 末次发布）+ `services[]`（`{name, owner}`）。排查"谁在听/谁提供"的唯一入口，与 `/api/runtime/methods`（面 worker 的私有方法）**不是一张表** |
 | `/api/sessions/:id/extensions` | GET | **会话级**注册项：`surfaces[]` / `toolCards[]`，只保留该会话 `enabled` 的插件；占位会话 → 空 |
 | `/api/sessions/:id/plugins` | GET | 会话级解析结果：只返回该会话 `enabled` 的插件（依赖未启用 → 不出现） |
 | `/api/sessions/:id/plugins/emit` | POST | 浏览器 → 插件：`{ pluginId, name, data }` |
-| `/plugins/<id>/web/<file>` | GET | 插件 web facet 静态资产（同源托管；`id` 从 registry 的 `dir` 解析，带路径穿越与扩展名白名单校验） |
-| `/plugin-page/<id>/<page>` | GET | 插件页面入口（SPA 静态路由，未验证 pageId 是否存在—— 客户端自行处理） |
-| `/api/p/<id>/*` | ANY | 插件 HTTP 端点（启动时注册的**唯一**分发器；未启用 → 404 `not-enabled`，未匹配 → 404） |
+| `/plugins/<key>/web/<file>` | GET | 插件 web facet 静态资产（同源托管；`<key>` 通过插件快照反查目录，带路径穿越与扩展名白名单校验） |
+| `/plugin-page/<key>/<page>` | GET | 插件页面入口（SPA 静态路由，未验证 pageId 是否存在—— 客户端自行处理） |
+| `/api/p/<key>/*` | ANY | 插件 HTTP 端点（启动时注册的**唯一**分发器；未启用 → 404 `not-enabled`，未匹配 → 404） |
 
 ```jsonc
 // GET /api/plugins（列表，顶层带 facetSupport 与 pluginsDir）
-{ "plugins": [{ "id": "@platform/session-projection", "status": "active",
+{ "plugins": [{ "id": "@shinexsf/plugin-demo", "key": "demo", "source": "npm", "status": "active",
                 "description": "…", "declaredFacets": ["extension","web"],
                 "switches": {}, "loadedFacets": ["extension","web"],
                 "entries": { "web": { "path": "…/web/<entry>.js", "exists": true, "candidates": ["…"] } },
@@ -138,18 +140,18 @@ interface SessionContextDTO {
   "disabledByFlag": false, "pluginsDir": "/root/.pi/server/plugins",
   "facetSupport": { "server": "loaded", "worker": "loaded", "extension": "loaded", "web": "loaded" } }
 
-// GET /api/extensions（全局注册项）
-{ "menus": [{ "pluginId": "demo-menu-top", "def": { "id": "demo", "label": "演示页", "page": "about", "order": 1050 } }],
-  "pages": [{ "pluginId": "demo-menu-top", "def": { "id": "about", "title": "演示页", "entry": "page" } }] }
+// GET /api/extensions（全局注册项；每项带 pluginId 包名 + key 内部 key）
+{ "menus": [{ "pluginId": "@shinexsf/plugin-demo", "key": "demo", "def": { "id": "demo", "label": "演示页", "page": "about", "order": 1050 } }],
+  "pages": [{ "pluginId": "@shinexsf/plugin-demo", "key": "demo", "def": { "id": "about", "title": "演示页", "entry": "page" } }] }
 
 // GET /api/sessions/:id/extensions（会话级）
-{ "surfaces": [{ "pluginId": "@platform/session-projection", "def": { "id": "hud", "slot": "chat.rail.right", "entry": "panel", "title": "HUD", "icon": "layers", "order": 20 } }],
+{ "surfaces": [{ "pluginId": "@shinexsf/plugin-demo", "key": "demo", "def": { "id": "hud", "slot": "chat.rail.right", "entry": "panel", "title": "HUD", "icon": "layers", "order": 20 } }],
   "toolCards": [{ "pluginId": "demo-tool-card", "def": { "tool": "sendFileToUser", "mode": "replace", "entry": "card" } }],
   "disabled": {}, "disabledByFlag": false, "placeholder": false }
 
 // GET /api/sessions/:id/plugins
 { "disabledByFlag": false, "placeholder": false,
-  "plugins": [{ "id": "@platform/session-projection", "enabled": true, "facets": { "extension": true, "web": true }, "slots": [...] }] }
+  "plugins": [{ "id": "@shinexsf/plugin-demo", "key": "demo", "enabled": true, "facets": { "extension": true, "web": true }, "slots": [...] }] }
 ```
 
 ## 流式响应
@@ -206,9 +208,9 @@ interface SessionContextDTO {
 |---|---|---|
 | `/api/p/notifications/` | GET | `?unread&severity&limit` → `{ items, unreadCount }`（通知插件端点，原 `/api/notifications` 已删） |
 | `/api/p/notifications/:id/read` · `/read-all` · `/unread-count` | POST/GET | 标已读 / 未读数（顶栏角标）。**没有创建端点**，也没有 `since` 游标 |
-| `/api/p/webhook/hooks/:id` | POST | **外部入口**（Bearer secret + 可选 `Idempotency-Key`）。202 delivered / 200 duplicate / 409 skipped\|failed / 401 / 404。见 [webhooks](pi-agent-server_webhooks.md) |
+| `/api/p/webhook/hooks/:id` | POST | **外部入口**（Bearer secret + 可选 `Idempotency-Key`）。202 delivered / 200 duplicate / 409 skipped\|failed / 401 / 404。见 [webhooks]() |
 | `/api/p/webhook/hooks` · `/hooks/:id` · `/hooks/:id/deliveries` · `/hooks/:id/run` · `/hooks/:id/rotate-secret` · `/meta` · `/sessions` | GET/POST/PUT/PATCH/DELETE | webhook 管理端点（`PUT` 与 `PATCH` 同处理器，原因同 scheduler） |
-| `/api/p/scheduler/tasks` · `/tasks/:id` · `/tasks/:id/run` · `/tasks/:id/runs` · `/preview` · `/meta` · `/sessions` | GET/POST/PUT/PATCH/DELETE | 定时任务插件端点（见 [scheduled-tasks](pi-agent-server_scheduled-tasks.md)）。`PUT` 与 `PATCH` 同处理器：插件 web 面的 `api` 只有 get/post/put/del |
+| `/api/p/scheduler/tasks` · `/tasks/:id` · `/tasks/:id/run` · `/tasks/:id/runs` · `/preview` · `/meta` · `/sessions` | GET/POST/PUT/PATCH/DELETE | 定时任务插件端点（见 [scheduled-tasks]()）。`PUT` 与 `PATCH` 同处理器：插件 web 面的 `api` 只有 get/post/put/del |
 
 ## Worker（调试）
 

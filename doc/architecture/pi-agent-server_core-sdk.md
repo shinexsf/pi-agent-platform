@@ -16,9 +16,9 @@
 flowchart TB
     subgraph Entries["入口层（可多个，互不知道对方存在）"]
         direction TB
-        E1["apps/pi-agent-server<br/>HTTP API · SSE · IM gateway<br/>createServerApp(deps) + main()"]
+        E1["apps/pi-agent-server<br/>HTTP API · SSE · 静态托管<br/>createServerApp(deps) + main()"]
         E2["apps/pi-agent-desktop（未来）<br/>Electron main · 走 IPC 不走 HTTP"]
-        S1["留在入口侧：routes · im-gateway<br/>static-spa · notifications · templates"]
+        S1["留在入口侧：routes<br/>static-spa · templates"]
     end
 
     subgraph CoreBox["内核 @pi-agent-platform/core"]
@@ -34,7 +34,7 @@ flowchart TB
         P1["createSessionProjector()<br/>pi 事件 → 客户端 DTO"]
     end
 
-    PLG["插件（bundled / 第三方）"]
+    PLG["插件（npm / local）"]
 
     E1 -->|"依赖"| K2
     E2 -->|"依赖"| K2
@@ -42,7 +42,7 @@ flowchart TB
     E2 -->|"订阅原生事件后投影"| P1
     K2 --> K1
     K6 --- K4
-    PLG -->|"只能经这七个面访问内核"| K6
+    PLG -->|"只能经这八个面访问内核"| K6
 ```
 
 依赖方向**严格单向**：入口 → 内核。内核不依赖任何入口，也**不依赖投影包**——它不知道 UI 长什么样。这条不变量有可执行断言（见下文「验收」）。
@@ -60,7 +60,7 @@ flowchart TB
 | `slash-commands.ts` | 会话级命令 |
 | `logger.ts` · `utils/normalize-path.ts` · `config.ts` · `host-api.ts` | 基础设施与契约 |
 
-**不进程内核的**（留在入口侧）：`routes/`、`im-gateway/`、`static-spa`、`startup-banner`、`model-registry`、`config-issues`、通知模块（`notifier` + `notification.repo` + 路由）、配置模板模块（`template.repo` + 路由）、插件 web/server facet 的 HTTP 暴露。
+**不进内核的**（留在入口侧或独立插件仓）：`routes/`、`static-spa`、`startup-banner`、`model-registry`、`config-issues`、配置模板模块（`template.repo` + 路由）、插件 web/server facet 的 HTTP 暴露；通知 / IM / admin 等业务已下沉为独立插件包。
 
 ### 硬规则：内核只建内核对象的表
 
@@ -194,7 +194,7 @@ systemEvent({ sessionId, kind, source?, name?, run?, instruction?, data?, stream
 
 为什么广播不排队而是丢弃：事件是 UI 增量、本身可丢（与"事件无回执"同语义）；为一个卡住的消费者排队，等于让整条流陪它一起卡。需要确认的操作走请求-响应通道（`prompt` / `abort` / `services.call`），不受影响。
 
-诊断面：`GET /api/runtime/interop` → `{ topics, services }`（谁声明、谁在听、末次发布）；`GET /api/plugins/:id/extensions` 附该插件的切片。
+诊断面：`GET /api/runtime/interop` → `{ topics, services }`（谁声明、谁在听、末次发布）；`GET /api/plugins/<key>/extensions` 附该插件的切片。
 
 ## 管理动作在插件里，内核只剩三个能力面
 
