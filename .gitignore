@@ -2,9 +2,6 @@
 /.idea/
 /.vscode/
 
-# Pi state + private docs/skills: separate git repo at .pi/.git (ignored here on purpose)
-/.pi/
-
 # Dev logs (rotating, written by the unified logger)
 /apps/pi-agent-server/logs/
 
