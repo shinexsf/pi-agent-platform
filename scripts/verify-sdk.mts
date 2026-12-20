@@ -121,12 +121,14 @@ const {
 } = await import(path.join(platformRoot, 'packages/core/src/index.js') as string);
 const { createSessionProjector } = await import(path.join(platformRoot, 'packages/event-projection/src/index.js') as string);
 
-const runDir = path.join(platformRoot, 'tmp', `verify-sdk-${process.pid}`);
+const tmpRoot = process.env.PI_TMP_ROOT ?? path.resolve(platformRoot, '..', 'tmp');
+const runDir = path.join(tmpRoot, `verify-sdk-${process.pid}`);
 mkdirSync(runDir, { recursive: true });
 const dbPath = path.join(runDir, 'verify.db');
 const attachmentsDir = path.join(runDir, 'attachments');
 mkdirSync(attachmentsDir, { recursive: true });
-const workspacePath = path.join(platformRoot, 'test-workspace', 'sdk-probe');
+const testWorkspaceRoot = process.env.PI_TEST_WORKSPACE_ROOT ?? path.resolve(platformRoot, '..', 'test-workspace');
+const workspacePath = path.join(testWorkspaceRoot, 'sdk-probe');
 mkdirSync(workspacePath, { recursive: true });
 
 const agentDir = process.env.PI_AGENT_DIR ?? path.join(os.homedir(), '.pi', 'agent');

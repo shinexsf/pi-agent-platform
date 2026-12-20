@@ -34,8 +34,9 @@ for (const k of [
 const here = path.dirname(fileURLToPath(import.meta.url));
 const platformRoot = path.resolve(here, '..');
 const repoRoot = platformRoot;
-/** 测试产物一律放 test-workspace/（硬约定），每次重建。 */
-const runDir = path.join(repoRoot, 'test-workspace', 'plugins-verify');
+/** 测试产物放父级 test-workspace/（硬约定；可用 PI_TEST_WORKSPACE_ROOT 覆盖），每次重建。 */
+const testWorkspaceRoot = process.env.PI_TEST_WORKSPACE_ROOT ?? path.resolve(repoRoot, '..', 'test-workspace');
+const runDir = path.join(testWorkspaceRoot, 'plugins-verify');
 const pluginsDir = path.join(runDir, 'plugins');
 const dbPath = path.join(runDir, 'verify.db');
 
