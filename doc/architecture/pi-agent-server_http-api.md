@@ -118,11 +118,11 @@ interface SessionContextDTO {
 | `/api/plugins` | GET | 静态事实：`{ plugins: PluginEntryDTO[], disabledByFlag, pluginsDir, facetSupport }`；每条含 `id` / `key` / `version` / `apiVersion?` / `source` / `status` / `reason?` / `description?` / `author?` / `homepage?` / `facets` / `declaredFacets` / `loadedFacets` / `entries` / `dir`；`switches` 为历史兼容字段恒为 `{}`（facet 级开关已废弃，页面不展示）（`requires` 已删） |
 | `/api/plugins/reload` | GET | 强制重读 registry 快照（registry 变更也会被 `fs.watch` 自动失效） |
 | `/api/plugins/<key>` | GET | **单插件详情**：`{ detail: { plugin, entryPoints, manifestPath, registryEntry } }`（无 `dependencies`）；`<key>` = `piServer.key`，未知 → 404 |
-| `/api/plugins/<key>/extensions` | GET | 统一运行期注册中心单插件完整贡献：`{ pluginId, key, loaded, extensions: { menus, pages, headerActions, routes, surfaces, toolCards, rejected[], registerError? }, interop: { topics, services }, actions: PluginActionDTO[], reverseMethods: string[], static: { facets, declaredFacets, loadedFacets, skillPaths, entryPoints, workerPath?, extensionPath?, actionDescriptors[] } \| null, declared: { worker?, extension?, errors? }, rejected[], registerError? }`；未装载返回空集合（不 404）。worker/extension 真实运行期注册采集不到（详情页提示运行后看会话资源），`declared` 只是可选 `describe()` 静态声明 |
-| `/api/extensions` | GET | **全局**注册项聚合（**只 global scope**）：`{ pages[], headerActions[], surfaces[], menus[], disabledByFlag, revs }`。`pages` 已摊平导航字段（`pluginId` / `key` 与页面字段同级）；`headerActions` = `{ pluginId, key, ...def }`；`surfaces` 只含**插件空间**槽位（`scope: global`），每项带服务端生成的 `url`；`menus` 为兼容旧客户端保留；`revs` 是插件 id → `web/` 内容版本串 |
+| `/api/plugins/<key>/extensions` | GET | 统一运行期注册中心单插件完整贡献：`{ pluginId, key, loaded, extensions: { menus, pages, headerActions, sessionHeaderActions, routes, surfaces, toolCards, messageRenderers, rejected[], registerError? }, interop: { topics, services }, actions: PluginActionDTO[], reverseMethods: string[], static: { facets, declaredFacets, loadedFacets, skillPaths, entryPoints, workerPath?, extensionPath?, actionDescriptors[] } \| null, declared: { worker?, extension?, errors? }, rejected[], registerError? }`；未装载返回空集合（不 404）。worker/extension 真实运行期注册采集不到（详情页提示运行后看会话资源），`declared` 只是可选 `describe()` 静态声明 |
+| `/api/extensions` | GET | **全局**注册项聚合（**只 global scope**）：`{ pages[], headerActions[], surfaces[], menus[], disabledByFlag, revs }`。`pages` 已摊平导航字段（`pluginId` / `key` 与页面字段同级；纯目录节点 `directory: true`、`entry: ""`）；`headerActions` = `{ pluginId, key, ...def }`（统一 `ToolbarActionDefinition`：`kind` / `path?` / `component?` / `items?` / `order?` / `compact?` / `badge?`）；`surfaces` 只含**插件空间**槽位（`scope: global`），每项带服务端生成的 `url`；`menus` 为兼容旧客户端保留；`revs` 是插件 id → `web/` 内容版本串 |
 | `/api/extensions/reload` | GET / POST | 重装插件运行期（`pi-server plugin reload`）；不重启 server |
 | `/api/sessions/:id/plugins` | GET | 会话级解析结果：`{ disabledByFlag, placeholder?, plugins: PluginEntryDTO[] }`（仅 `enabled` 插件）；占位会话（无行）返回全部 active 插件 |
-| `/api/sessions/:id/extensions` | GET | 会话级注册项（**只 session scope**）：`{ surfaces[], toolCards[], disabled, disabledByFlag, placeholder?, revs }`；`surfaces` 仅平台空间 `chat.sidebar.right`（不泄漏 global 插件空间），每项为摊平形状 `{ pluginId, key, ...def }`，只保留该会话 enabled 的插件；占位会话返回全部 active 插件的会话级注册项 |
+| `/api/sessions/:id/extensions` | GET | 会话级注册项（**只 session scope**）：`{ surfaces[], toolCards[], headerActions[], messageRenderers[], disabled, disabledByFlag, placeholder?, revs }`；`surfaces` 仅平台空间 `chat.sidebar.right`（不泄漏 global 插件空间），`headerActions` 为 session 顶栏动作（含 `kind:'custom'`），`messageRenderers` 为 R12 消息渲染器（target `user-bubble` / `user-images` / `user-files` / `system-event` / `custom-message`），每项为摊平形状 `{ pluginId, key, ...def }`（含 `activation`）；按该会话 enabled 插件 + `activation:"always"` 过滤（`disabled` 不含因 always 可见的插件）；占位会话返回全部 active 插件的会话级注册项 |
 | ~~`/api/sessions/:id/plugins/emit`~~ | ~~POST~~ | **已删除**：浏览器 `host.data.emit` 上行链路移除；浏览器→worker 改用插件 HTTP `/api/p/<key>/*` → server facet `host.sessions.call(sessionId, '<key>.<method>')`，worker→浏览器只保留 SSE 下行 |
 | `/api/runtime/methods` | GET | IPC 方法总览：worker forward 表（核心 `__core__.*` + 插件 `<key>.*`）与 master reverse 表（含动作方法的 `reach`） |
 | `/api/runtime/actions` | GET | 动作目录：`{ actions: [{ name, owner, scope, reverse, service, hasTool, toolName, http, hasParams }] }`；`name` 为 `<key>.<action>` |
@@ -149,8 +149,9 @@ interface SessionContextDTO {
               "id": "notifications/notifications", "entry": "page", "path": "/notifications",
               "label": "通知", "icon": "bell", "order": 10 }],
   "headerActions": [{ "pluginId": "@shinexsf/plugin-notifications", "key": "notifications",
-                      "id": "inbox", "icon": "bell", "title": "通知", "component": "panel",
-                      "order": 10, "badge": { "endpoint": "/unread-count" } }],
+                      "id": "inbox", "kind": "panel", "icon": "bell", "title": "通知",
+                      "component": "panel", "order": 10,
+                      "badge": { "endpoint": "/unread-count" } }],
   "surfaces": [{ "pluginId": "@shinexsf/plugin-channel-mock", "key": "channel-mock",
                  "slot": "im.channel.create", "id": "mock-create", "title": "Mock",
                  "component": "create", "url": "/plugins/channel-mock/web/create.js?v=…" }],
@@ -160,8 +161,14 @@ interface SessionContextDTO {
 // GET /api/sessions/:id/extensions（会话级，已按插件集过滤；每项为摊平形状）
 { "surfaces": [{ "pluginId": "@shinexsf/plugin-preview", "key": "preview",
                  "slot": "chat.sidebar.right", "id": "preview.rail", "title": "预览",
-                 "entry": "panel", "order": 30 }],
+                 "entry": "panel", "order": 30, "scope": "session", "activation": "plugin" }],
   "toolCards": [],
+  "headerActions": [{ "pluginId": "@local/plugin-x", "key": "x", "id": "always-cmd",
+                      "kind": "command", "title": "全局生效", "component": "cmd",
+                      "activation": "always" }],
+  "messageRenderers": [{ "pluginId": "@local/plugin-user-bubble-probe", "key": "user-bubble-probe",
+                         "id": "user-bubble-probe", "target": "user-bubble", "entry": "bubble",
+                         "title": "自定义用户气泡", "order": 10, "activation": "plugin" }],
   "disabled": { "@shinexsf/plugin-admin": "该 agent 未启用此插件" },
   "disabledByFlag": false, "placeholder": false,
   "revs": { "@shinexsf/plugin-preview": "…" } }

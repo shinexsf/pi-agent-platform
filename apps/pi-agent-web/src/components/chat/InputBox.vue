@@ -25,6 +25,7 @@ import { useSSE } from '../../composables/useSSE'
 import type { UploadedAttachment } from '../../composables/useAttachments'
 import SlashCommandMenu from './SlashCommandMenu.vue'
 import ImagePill from './ImagePill.vue'
+import SlotHost from '../plugin/SlotHost.vue'
 
 /**
  * Builtin slash commands — hard-coded fallback so Enter on `/session` / `/hotkeys`
@@ -584,13 +585,23 @@ onUnmounted(() => {
           @change="onPickerChange"
         />
 
-        <!-- Phase 3: chat.composer.left slot (插件左侧功能区，向右扩展) -->
-        <span class="composer-slot" data-slot="chat.composer.left" />
+        <!-- R9 平台槽位：chat.composer.left（插件左侧功能区，向右扩展） -->
+        <SlotHost
+          class="composer-slot composer-slot--left"
+          :class="{ 'is-disabled': disabled || sending }"
+          slot="chat.composer.left"
+          :session-id="sessionId"
+        />
       </div>
 
       <div class="toolbar-right">
-        <!-- Phase 3: chat.composer.right slot (插件右侧功能区，向左扩展) -->
-        <span class="composer-slot" data-slot="chat.composer.right" />
+        <!-- R9 平台槽位：chat.composer.right（插件右侧功能区，向左扩展） -->
+        <SlotHost
+          class="composer-slot composer-slot--right"
+          :class="{ 'is-disabled': disabled || sending }"
+          slot="chat.composer.right"
+          :session-id="sessionId"
+        />
         <!-- Steer button: only visible when agent is working -->
         <button
           v-if="sending"
@@ -740,6 +751,7 @@ onUnmounted(() => {
   flex-shrink: 0;
 }
 
+/* 平台槽位由 SlotHost 根节点承载 class：空时不占位；禁用态由宿主统一控制 */
 .composer-slot {
   display: inline-flex;
   align-items: center;
@@ -747,6 +759,15 @@ onUnmounted(() => {
 }
 .composer-slot:empty {
   display: none;
+}
+.composer-slot.is-disabled {
+  opacity: 0.55;
+  pointer-events: none;
+}
+@media (max-width: 768px) {
+  .composer-slot {
+    display: none !important;
+  }
 }
 
 .toolbar-icon-btn {

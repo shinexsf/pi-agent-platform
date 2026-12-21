@@ -85,7 +85,7 @@ flowchart LR
 
 原 `callServer`（8 个管理能力）已改为官方插件 `@shinexsf/plugin-admin` 的**动作**：它的实现方是平台代码，但"平台管理"本身是可停用的能力，所以走插件形态 —— `enabled:false` 之后平台照样能建 agent、开会话、聊完一轮。
 
-## 十一个注册扩展点
+## 十二个注册扩展点
 
 | # | 装载点 | 扩展点 | 注册调用 |
 |---|---|---|---|
@@ -97,9 +97,10 @@ flowchart LR
 | R6 | pi 扩展 | 工具 | `pi.registerTool(def)`（extension facet 入参**只有** `(pi, { bridge })`） |
 | R7 | pi 扩展 | 命令 | `pi.registerCommand(...)` |
 | R8 | pi 扩展 | 钩子 / 资源注入 | `pi.on(...)` 等 pi 原生面 |
-| R9 | 浏览器 | 挂载点 + 组件 | `host.ui.slot({ slot, id, component })` |
-| R10 | 浏览器 | 工具卡接管 | `host.ui.toolCard({ tool, mode, entry })` |
-| R11 | 浏览器 | 顶栏动作（图标按钮 + 面板） | `host.ui.headerAction({ id, icon, title, component, badge? })` |
+| R9 | 浏览器 | 平台槽位 + 组件 | `host.ui.slot({ slot, id, component })`（平台空间：`chat.sidebar.right` / `chat.composer.left` / `chat.composer.right`） |
+| R10 | 浏览器 | 工具卡接管（可声明 `fold: 'never'`） | `host.ui.toolCard({ tool, mode, entry, fold? })` |
+| R11 | 浏览器 | 顶栏动作（管理页 global / 会话页 session） | `host.ui.headerAction(def)`（global）· `host.session.headerActions.register(def)`（session；不允许 navigate） |
+| R12 | 浏览器 | 消息渲染器替换（会话级，当前 `user-bubble`） | `host.session.messageRenderers.register(def)`（或 `host.ui.messageRenderer(def)`） |
 
 定时器**不在清单里**：它没有注册动作，是 `init()` 里自起的资源（平台不管调度、不补跑）。
 
@@ -112,30 +113,77 @@ worker / extension facet 的默认导出可提供无参、无副作用的 `descr
 
 平台在装载 / 详情查询时由 **server 进程** import facet 模块只调用 `describe()`（cache bust、3s 超时、失败只 warn 并记 `declared.errors`，不阻断加载、不改变插件状态），结果存入统一注册中心的 `declared.worker` / `declared.extension`。建议 `describe()` 与 `init()` 共用同一份声明常量，避免声明与真实注册漂移。它只是**目录/展示元数据**，不参与装载决策、不替代真实注册；真实 worker/extension 注册仍以运行期为准（平台不收集每 worker 上报，需启动会话后在会话信息/会话资源面板查看）。
 
-### 顶栏动作区（R11）
+### 顶栏动作区（R11，统一 action 模型）
 
-顶栏右侧是**插件可扩展的图标按钮区**（GitHub 右上角那种），平台的架构图 / 主题切换与插件动作共处一排：
+管理页 global 与会话页 session 共用同一个 **`ToolbarActionDefinition`**（旧 `HeaderActionDefinition` 形状已移除，不做兼容）：
 
-- **形状仍是一条**："地址 + 组件" —— 点开后在顶栏下方就地展开面板（不跳页），面板内容 = `web/<component>.js` 的 `mount(el, host)`
-- **折叠**：桌面全平铺；紧凑端只留 `INLINE_ON_COMPACT`（当前 1）个插件动作，其余与平台的架构图一起进「更多」菜单。**主题切换始终常驻**（全站开关，藏进二级菜单没人找得到）
-- **角标**：`badge: { endpoint: '/unread-count' }` → 宿主每 60s `GET /api/p/<key><endpoint>` 取 `{ count }`，面板关闭时再刷一次。用只读端点而不是回调，因为注册发生在 server 侧，拿不到浏览器里的实时状态
-- **面板单实例**：同时只开一个；点空白 / Esc / 再点同一个都关
+```ts
+type ToolbarActionKind = 'navigate' | 'panel' | 'modal' | 'command' | 'menu' | 'custom'
+interface ToolbarActionDefinition {
+  id: string; title: string; icon?: string
+  kind: ToolbarActionKind
+  path?: string                 // navigate 必填，以 / 开头（仅 global）
+  component?: string           // panel / modal / command 必填 → web/<component>.js
+  items?: ToolbarActionItem[]   // menu 必填：一层，子项 navigate/panel/modal/command（不允许嵌套 menu）
+  order?: number
+  compact?: 'inline' | 'menu' | 'hide'  // 缺省 menu；inline 紧凑端最多 1 个，hide 紧凑端不渲染
+  badge?: { endpoint: string }  // 宿主定期 GET /api/p/<key><endpoint> 取 { count }
+  activation?: 'plugin' | 'always'       // 仅 session 注册有效；缺省 plugin
+}
+```
 
-### UI 只有一种形状
+- **kind 语义**
+  - `navigate`：跳 SPA 路由；**仅允许管理页 global 注册**，session 注册（含 menu 子项）直接 `rejected`
+  - `panel`：内联触发时锚定在按钮下方展开（fixed 浮层），overflow / 紧凑菜单触发时退化为底部 sheet；组件走 `mount(el, host)`
+  - `modal`：居中弹框（宿主提供标题壳 + 关闭），组件走 `mount(el, host)`
+  - `command`：纯点击，入口模块导出 `run(host)`；宿主 catch 异常、log + toast，不白屏、不等待长期任务
+  - `menu`：宿主渲染一层下拉菜单；overflow/紧凑端把 items 平铺展开（title 作为小分组标题），不做二级嵌套
+  - `custom`：必须给 `component`（`web/<component>.js` 导出 `mount(el, host)`），宿主渲染任意内联组件容器（桌面/紧凑 inline）；紧凑端被折叠时点击行打开带标题的 sheet，`compact:'hide'` 则隐藏
+- **校验**：`id`/`title` 非空；`navigate` 必须有 `path` 且不能给 `component`；`panel/modal/command` 必须有 `component` 且 `web/<component>.js` 存在，不能给 `path`；`menu.items` 非空、子项 id 不重复、不能嵌套 `menu`；`menu` 不能给 path/component；非法一律进 `rejected`（`headerAction` / `sessionHeaderAction`）
+- **注册面**：管理页 `host.ui.headerAction(def)` → `extensions.headerActions` → `GET /api/extensions` 的 `headerActions`；会话页 `host.session.headerActions.register(def)` → `extensions.sessionHeaderActions` → `GET /api/sessions/:id/extensions` 的 `headerActions`
+- **折叠**：桌面平铺全部；紧凑端（`compact:'inline'` 按 order 最多 1 个）其余进「更多 / ⋯」菜单（`compact:'hide'` 不渲染）；主题/状态等平台固定控件常驻
+- **会话顶栏顺序**：内置 `模型 → 思考 → 上下文` → 插件动作（按 order）→ 连接状态 / 主题 / `⋯`；session 不允许跳路由
+- **角标**：`badge.endpoint` 每 60s 轮询，面板关闭时刷新
+- **浮层单实例**：同一时间只开一个宿主浮层；点空白 / Esc / 再点同一个都关；点菜单项 / overflow 行时先关菜单再执行
+- **完全 DOM 逃逸（已拍板）**：插件 web 代码可以直接监听/修改 `document`、向任意位置挂悬浮窗/浮层（平台不设沙箱/闸门）；平台 DOM 结构不保证稳定，插件负责清理节点/监听器/定时器、样式隔离、跟随主题变量；宿主仍调用 `mount` 返回的清理函数；`command` + `run(host)` 是预留的逃生触发点。不做平台 overlay root / 全局 overlay 注册槽位
 
-`ui.page` / `slot` / `toolCard` / `headerAction` 都是"**地址 + 组件**"，装载路径完全一致：同源 URL → 动态 `import()` → `mount(el, host)`。差别只在**位置**：整页、页面里的一个坑、顶栏的一个按钮。
+### 消息渲染器（R12）
+
+- **目标闭合枚举**：
+  - `user-bubble`：替换普通用户消息气泡主体（不注册时默认 `.message-user-bubble` 样式完全不变）
+  - `user-images` / `user-files`：分别替换默认用户气泡内的图片区域（默认内置 ImageGrid）/ 非图片附件区域（默认内置 file cards）
+  - `system-event`：替换 `<system-event>` 信封卡片；不注册时使用内置 `SystemEventCard`（解析 attrs/instruction/data，不再当作普通蓝色用户气泡）
+  - `custom-message`：替换 pi `custom_message` / `custom` role 消息；可用 `match` 精确匹配 `customType` 或 `'*'`（缺省等同 `*`）；不注册时使用内置 `CustomMessageCard`
+- **注册**：`host.session.messageRenderers.register({ id, target, entry, title?, match?, order?, activation? })`（`host.ui.messageRenderer(def)` 同义）；挂到 `extensions.messageRenderers`，由会话查询返回；`entry` 对应 `web/<entry>.js`，必须导出 `mount(el, host)`
+- **校验**：id / target / entry 必填；`web/<entry>.js` 必须存在；`match` 仅 `custom-message` 使用；`activation` 同其它会话级扩展点（缺省 `plugin`；`always` 绕过会话启用列表但平台总闸优先）；非法进 `rejected`（`messageRenderer`）
+- **选择规则**：同一 `target`（custom-message 还要匹配 customType）同时只激活一个渲染器——`order` 小者优先，其次 `pluginId` / `id` 稳定排序；平台只挂载选中的那一个
+- **挂载上下文**：`host.messageRenderer = { target, snapshot }`：
+  - `user-bubble` / `user-images` / `user-files`：`snapshot = { id, content, text, images, fileAttachments, timestamp? }`（`text` 已剥离 `<file>` 标签）
+  - `system-event`：`snapshot = { id, raw, attrs, kind?, source?, name?, fired?, run?, instruction?, data?, timestamp? }`
+  - `custom-message`：`snapshot = { id, customType, content, text, details?, images, timestamp? }`
+  - `host.sessionId` 为当前会话
+- **责任边界**：平台仍渲染用户消息外层 `.message-user` 与悬停「回到这里」按钮；插件只替换气泡主体或对应区域。插件 mount 失败时平台隔离错误不白屏；无渲染器或未启用插件时保持默认样式
+- **custom_message 数据面**：会话历史解析 `entry.type === 'custom_message'`（display=false 跳过）；实时 `message_start/update/end` 的 `role:'custom'` 也保留 `customType/display/details`（display=false 跳过）
+
+### UI 入口形状
+
+`ui.page` / `slot` / `toolCard` / `messageRenderer` 是"**地址 + 组件**"（同源 URL → `import()` → `mount(el, host)`）；R11 动作在此基础上按 `kind` 分派：`panel/modal` 走 `mount(el, host)`，`command` 走 `run(host)`，`navigate` 直接跳路由，`menu` 由宿主渲染子项。差别只在**位置**与触发方式。
 
 `ui.page` 还带一个 `nav?: boolean`（默认 `true`）：`nav: false` = **只登记路由、不占导航项**，用于"入口在别处但需要一个正式页面"——例如顶栏铃铛的面板里放「查看全部」跳到 `/notifications`，这样既不用在导航里再造一个同名入口，也有正式页可分享/刷新。
 
 - 槽位名**分两空间**：
-  - **平台空间**（闭合枚举，只有 `chat.sidebar.right`）：平台自己渲染左侧 icon 列表与 sidebar 容器外框，加一个要改平台 UI 并发版
+  - **平台空间**（闭合枚举：`chat.sidebar.right` / `chat.composer.left` / `chat.composer.right`）：平台自己渲染 chrome（sidebar = 左侧 icon 列表 + 容器外框；composer = 输入区左右功能区，按 order 线性挂载，宿主控制禁用态与移动端隐藏），加一个要改平台 UI 并发版
   - **插件空间**（`<key>.<name>`，如 `im.channel.create`，`key` = 宿主插件 `piServer.key`）：**由某个插件当宿主**时定义的挂载点，提供方注册。平台只校验形态（前缀是合法 key 形态、且不落在保留命名空间 `chat` / `__core__`），**不校验**前缀插件是否存在
-  - 保留命名空间是必要的：不加的话注册 `chat.sidebar.left` 就能冒充平台挂载点
+  - 保留命名空间是必要的：不加的话注册 `chat.sidebar.left` / `chat.composer.top` 就能冒充平台挂载点
 - **宿主插件自己装载**：插件空间槽位（作用域 `global`）进 `GET /api/extensions` 的 `surfaces`，每项带**服务端生成的 `url`**（`/plugins/<key>/web/<component>.js?v=<rev>`）。消费方直接 `import(url)`，平台不渲染、也不许消费方自己拼路径
 - 装载失败必须隔离：一个提供方崩了不能把宿主页打白（宿主 `try/catch` + 区块内错误），卸载时 MUST 调 `mount` 返回的清理函数
 - 与内置路由冲突时插件页**不抢**：退回到 `/plugin-page/<key>/<pageId>` 兜底路径
-- 作用域分两层：**全局** = R1–R4（server facet 的页面/菜单、HTTP、反向方法、表迁移）与 R11 顶栏动作；**会话级**（按 `AgentConfig.plugins` 过滤）= R5–R8（worker/extension facet）、R9 槽位、R10 工具卡、插件 skills，以及动作的 `tool` 面（工具描述符随 spawn 下发）。动作的 reverse / service / http 与 bus / services 属于 server 进程全局资源
-- **查询按 scope 严格分离**：`GET /api/extensions` 只返回 global（pages / menus / headerActions / 插件空间 `scope: global` surfaces）；`GET /api/sessions/:id/extensions` 只返回 session（平台空间 `chat.sidebar.right` + toolCards，按会话 enabled 插件过滤）；`GET /api/plugins/<key>/extensions` 返回单插件完整贡献
+- **纯目录一级节点**：`host.ui.directory({ path, label, icon?, order? })`（等价 `ui.page({ ..., directory: true })`）只进导航分组，不登记路由、不挂组件；`PageRegistration.directory = true`、`entry = ''`；子页用 `parent: '/dir-path'` 挂到它下面；前端 `syncPluginRoutes` 跳过目录节点，`nav-tree` 渲染为分组标题（非 router-link），二级菜单项支持 `icon`（`ui.page({ icon })` 进入 `NavLeaf.icon`）
+- **工具卡折叠例外**：`toolCard` 注册可声明 `fold: 'never'`（缺省不设 = 可折叠）；`processGroup.ts` 在构建展示项时把匹配规则 `fold === 'never'` 的工具调用从过程组拆出为独立 `ToolDisplayItem`（`StandaloneToolBlock.vue`），默认内置工具卡不提供例外；`fold` 仅允许 `'never'`
+- **插件页面基础 CSS**：全局 `style.css` 提供 `.plugin-page` 下的轻量基础类（`.plugin-page-header` / `-title` / `-subtitle` / `-section` / `-section-title` / `-card` / `-stack` / `-grid` / `-empty` / `-btn` / `-btn--primary` / `-input` / `-muted`），插件页面可直接使用（只依赖平台主题变量）
+- 作用域分两层：**全局** = R1–R4（server facet 的页面/菜单、HTTP、反向方法、表迁移）、R11 管理页 `headerActions` 与插件空间 surfaces；**会话级**（默认按 `AgentConfig.plugins` 过滤）= R5–R8（worker/extension facet）、R9 平台槽位、R10 工具卡、R11 会话页 `sessionHeaderActions`、R12 消息渲染器、插件 skills，以及动作的 `tool` 面（工具描述符随 spawn 下发）。动作的 reverse / service / http 与 bus / services 属于 server 进程全局资源
+- **activation（会话级扩展点）**：`activation: 'plugin'`（缺省）按会话启用列表过滤；`activation: 'always'` 跳过会话启用列表，在所有会话挂载（**仍受平台 registry `enabled:false` / kill switch 总闸约束**——插件未装载就没有贡献）。适用于平台槽位 surface、toolCard、session headerAction、messageRenderer（及后续 session 级 UI 扩展）；插件空间槽位 / global headerAction 不接受 activation。查询过滤条件：`enabledIds.has(pluginId) || activation === 'always'`；有 `always` 贡献但未在会话启用列表里的插件不出现在 `disabled` 提示里
+- **查询按 scope 严格分离**：`GET /api/extensions` 只返回 global（pages / menus / headerActions / 插件空间 `scope: global` surfaces）；`GET /api/sessions/:id/extensions` 只返回 session（平台空间 `chat.sidebar.right` + toolCards + headerActions，按会话启用列表 + activation 过滤；占位会话返回全部 active）；`GET /api/plugins/<key>/extensions` 返回单插件完整贡献（含 global headerActions 与 sessionHeaderActions）
 
 ### 路由是段级模式，不是 glob
 
@@ -198,7 +246,7 @@ host.bus.subscribe('webhook.delivery.failed', (p) =>
 
 | 归属 | 内容 | 空态含义 |
 |---|---|---|
-| 运行期贡献 | UI（pages/menus/headerActions/surfaces/toolCards）+ HTTP routes + `rejected`/`registerError` | 由 facet 注册决定 |
+| 运行期贡献 | UI（pages/menus/headerActions/sessionHeaderActions/surfaces/toolCards/messageRenderers）+ HTTP routes + `rejected`/`registerError` | 由 facet 注册决定 |
 | 动作 | actions 记录（reverse/scope/service/tool/http 四投影） | 未声明动作 |
 | 互操作 | bus topics/subscriptions、service providers | topic 可正常 0 订阅；service 缺失是错误 |
 | 反向方法 | server facet 的 `methods.handle` + `actions.reverse` | 未装载 |
@@ -362,8 +410,8 @@ pi-server plugin reload     # POST /api/extensions/reload
 | `GET /api/plugins` | 静态事实（含 `source: npm\|local`、状态、facet 探测结果） |
 | `GET /api/plugins/:key` | 单插件详情（入口探测 / 关联台账条目；无 `dependencies`；`:key` = `piServer.key`） |
 | `GET /api/plugins/:key/extensions` | 统一运行期注册中心的单插件完整贡献：`{ pluginId, key, loaded, extensions（含 rejected/registerError）, interop（topics/services）, actions, reverseMethods, static（facets/skills/入口/action 描述符）, declared（worker/extension describe + errors） }`；未装载返回空集合（不 404）。worker/extension 真实运行期清单采集不到，详情页明确提示需实际运行后看会话资源 |
-| `GET /api/extensions` | 全局（**只 global scope**）：`pages`（**已摊平菜单字段**）+ 兼容用的 `menus` + **`headerActions`**（R11 顶栏动作）+ **`surfaces`**（插件空间槽位 `scope: global`，每项带 `url`）+ **`revs`**（每个插件 `web/` 的 mtime 版本串） |
-| `GET /api/sessions/:id/extensions` | 会话级（**只 session scope**）：`surfaces`（平台空间 `chat.sidebar.right`，不泄漏 global 插件空间）/ `toolCards`，按该会话 `enabled` 插件过滤；占位会话返回全部 active 插件的会话级注册项 |
+| `GET /api/extensions` | 全局（**只 global scope**）：`pages`（**已摊平菜单字段**）+ 兼容用的 `menus` + **`headerActions`**（R11 管理页顶栏动作，统一 action 形状）+ **`surfaces`**（插件空间槽位 `scope: global`，每项带 `url`）+ **`revs`**（每个插件 `web/` 的 mtime 版本串） |
+| `GET /api/sessions/:id/extensions` | 会话级（**只 session scope**）：`surfaces`（平台空间 `chat.sidebar.right`，不泄漏 global 插件空间）/ `toolCards` / `headerActions`（session 顶栏动作），按 `enabled` 插件 + `activation:always` 过滤；占位会话返回全部 active 插件的会话级注册项；`disabled` 不含因 always 可见的插件 |
 | ~~`POST /api/sessions/:id/plugins/emit`~~ | **已删除**：浏览器无 `data.emit` 上行链路；浏览器→worker 走插件 HTTP（`/api/p/<key>/*`）→ server facet `host.sessions.call(sessionId, '<key>.<method>')`，worker→浏览器只保留 SSE 下行 |
 | `POST /api/extensions/reload` | 重装插件运行期（`plugin reload`）；**dev 实例要打自己的端口**，CLI 的 `plugin reload` 默认找打包实例 |
 | **`GET /api/runtime/interop`** | **插件互操作全表**：`topics[]`（topic / owner / declaredBy / 订阅数 / pending 数 / 末次发布）+ `services[]`（name / owner） |
@@ -376,7 +424,7 @@ pi-server plugin reload     # POST /api/extensions/reload
 - `package.json` 的 `piServer`：`apiVersion`（契约版本）、`key`（内部 key，必填）；无 `requires.plugins`
 - 浏览器 `PluginWebHost.data` 只有 `subscribe`（下行）；`host.data.emit` 已删除
 - 类型以 **vendored 文件**交付（`plugin add` / `plugin check` 写进 `<插件>/types/plugin-types/`）；契约包 `@shinexsf/pi-plugin-types` 已随主包同版本发布（types-only，可作插件仓 devDependency），但运行期不得 `import` 它（非 `import type` 会被 `plugin check` 拒绝）
-- 产物：原生 ESM、web 产物**无裸说明符 / 无 node 内建 / 非 CJS**、`mount(el, host)` 必须导出
+- 产物：原生 ESM、web 产物**无裸说明符 / 无 node 内建 / 非 CJS**、`mount(el, host)` 必须导出（`kind:'command'` 入口改为导出 `run(host)`）；允许完全 DOM 逃逸但插件负责清理/样式隔离/主题变量
   - `web/**` 是**编译产物目录**（递归受 `plugin check` 校验）；源码放插件根的 `web-src/` 子项目，产物写回 `web/`
   - 需要 npm 依赖时：作者自带构建（esbuild / vite / rollup），官方插件由 bundled-plugins 仓 `scripts/build-plugins.mjs` 编，本机插件 `plugins` 仓 `scripts/build-web.mjs` 编
   - 平台**不提供 import map**（那会把第三方库版本塞进平台契约）

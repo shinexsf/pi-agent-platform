@@ -24,7 +24,7 @@
  *
  * **两套命名空间都是正式契约，不是过渡别名**：
  * - `global.*`（menus / pages / routes）与会话无关，是全局 chrome
- * - `session.*`（surfaces / toolCards）只对会话有意义
+ * - `session.*`（surfaces / toolCards / headerActions）只对会话有意义
  * 它们定义在 `@shinexsf/pi-plugin-types` 的 `PluginRegistrationHost` 上，
  * 官方 / 本机插件仍可用（例如 `preview` 的 `web/index.js` 注册 `host.session.surfaces`）。别当遗留删掉。
  */
@@ -33,9 +33,11 @@ import { existsSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
+  type DirectoryDefinition,
   type Disposer,
-  type HeaderActionDefinition,
+  type ExtensionActivation,
   type MenuRegistration,
+  type MessageRendererRegistration,
   type PageDefinition,
   type PageRegistration,
   type PluginExtensions,
@@ -56,6 +58,8 @@ import {
   type WorkerFacetDescribe,
   type PluginFacetName,
   type FacetEntryPoint,
+  type ToolbarActionDefinition,
+  type ToolbarActionItem,
 } from '@shinexsf/pi-plugin-types';
 import type { HostApi } from '../host-api.js';
 import { PLUGIN_SLOT_NAMES, isPlatformSlotName, isPluginNamespaceSlotName } from '../plugins/constants.js';
@@ -244,7 +248,17 @@ function emitPluginUnloaded(id: string): void {
 }
 
 function emptyExtensions(): PluginExtensions {
-  return { menus: [], pages: [], headerActions: [], routes: [], surfaces: [], toolCards: [], rejected: [] };
+  return {
+    menus: [],
+    pages: [],
+    headerActions: [],
+    sessionHeaderActions: [],
+    routes: [],
+    surfaces: [],
+    toolCards: [],
+    messageRenderers: [],
+    rejected: [],
+  };
 }
 
 function keyFor(id: string): string {
@@ -282,8 +296,10 @@ export interface ExtensionSummary {
   menus: number;
   pages: number;
   headerActions: number;
+  sessionHeaderActions: number;
   surfaces: number;
   toolCards: number;
+  messageRenderers: number;
   routes: number;
   rejected: number;
   disposers: number;
@@ -292,13 +308,15 @@ export interface ExtensionSummary {
 }
 
 export function extensionSummary(): ExtensionSummary {
-  const total = { menus: 0, pages: 0, headerActions: 0, surfaces: 0, toolCards: 0, routes: 0, rejected: 0, disposers: 0 };
+  const total = { menus: 0, pages: 0, headerActions: 0, sessionHeaderActions: 0, surfaces: 0, toolCards: 0, messageRenderers: 0, routes: 0, rejected: 0, disposers: 0 };
   for (const entry of store.values()) {
     total.menus += entry.extensions.menus.length;
     total.pages += entry.extensions.pages.length;
     total.headerActions += entry.extensions.headerActions.length;
+    total.sessionHeaderActions += entry.extensions.sessionHeaderActions.length;
     total.surfaces += entry.extensions.surfaces.length;
     total.toolCards += entry.extensions.toolCards.length;
+    total.messageRenderers += entry.extensions.messageRenderers.length;
     total.routes += entry.extensions.routes.length;
     total.rejected += entry.extensions.rejected.length;
     total.disposers += entry.disposers.length;
@@ -343,43 +361,173 @@ function registerMenu(pluginId: string, def: MenuRegistration): Disposer {
 function registerPage(pluginId: string, def: PageRegistration): Disposer {
   const entry = entryFor(pluginId).extensions;
   if (!def || typeof def.id !== 'string' || !def.id) return reject(pluginId, 'page', '?', 'id 必须是非空字符串');
-  if (typeof def.entry !== 'string' || !def.entry) return reject(pluginId, 'page', def.id, 'entry 必须是文件名');
+  if (!def.directory && (typeof def.entry !== 'string' || !def.entry)) {
+    return reject(pluginId, 'page', def.id, 'entry 必须是文件名');
+  }
+  if (def.directory && typeof def.path !== 'string') return reject(pluginId, 'page', def.id, 'directory 必须有 path');
   if (pageIds.has(def.id)) return reject(pluginId, 'page', def.id, '页面 id 已被其他插件占用');
   pageIds.add(def.id);
-  entry.pages.push(def);
+  entry.pages.push(def.directory ? { ...def, entry: '' } : def);
   return track(pluginId, () => {
     pageIds.delete(def.id);
     entry.pages = entry.pages.filter((p) => p.id !== def.id);
   });
 }
 
-/**
- * R11 顶栏动作。校验与其它注册器同风格：id 唯一、图标/标题非空、组件文件真的在。
- *
- * 与页面的区别只在**位置**：页面进导航 + 独立路由，顶栏动作就地展开面板。
- */
-function registerHeaderAction(pluginId: string, dir: string, def: HeaderActionDefinition): Disposer {
+// ── R11 顶栏动作（统一 action 模型）────────────────────────────────────────
+
+const TOOLBAR_ACTION_KINDS = new Set(['navigate', 'panel', 'modal', 'command', 'menu', 'custom']);
+const TOOLBAR_ACTION_ITEM_KINDS = new Set(['navigate', 'panel', 'modal', 'command']);
+const TOOLBAR_COMPACT_VALUES = new Set(['inline', 'menu', 'hide']);
+const EXTENSION_ACTIVATIONS = new Set(['plugin', 'always']);
+
+function isToolbarActionKind(value: unknown): value is ToolbarActionDefinition['kind'] {
+  return typeof value === 'string' && TOOLBAR_ACTION_KINDS.has(value);
+}
+
+function isToolbarItemKind(value: unknown): value is ToolbarActionItem['kind'] {
+  return typeof value === 'string' && TOOLBAR_ACTION_ITEM_KINDS.has(value);
+}
+
+function isExtensionActivation(value: unknown): value is ExtensionActivation {
+  return value === 'plugin' || value === 'always';
+}
+
+function componentFileExists(dir: string, component: unknown): component is string {
+  if (typeof component !== 'string' || !component) return false;
+  return existsSync(path.join(dir, 'web', `${component}.js`));
+}
+
+/** 校验一条菜单项（kind 只能是 navigate/panel/modal/command）。 */
+function validateToolbarActionItem(
+  dir: string,
+  item: unknown,
+  index: number,
+  scope: 'global' | 'session',
+): string | undefined {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return `items[${index}] 必须是对象`;
+  const def = item as Partial<ToolbarActionItem>;
+  if (typeof def.id !== 'string' || !def.id) return `items[${index}].id 必须是非空字符串`;
+  if (typeof def.title !== 'string' || !def.title) return `items[${index}].title 必须是非空字符串`;
+  if (def.icon !== undefined && (typeof def.icon !== 'string' || !def.icon)) {
+    return `items[${index}].icon 必须是非空字符串`;
+  }
+  if (!isToolbarItemKind(def.kind)) {
+    return `items[${index}].kind 只能是 navigate/panel/modal/command，收到 ${String(def.kind)}`;
+  }
+  return validateActionPayload(dir, def as { kind: string; path?: string; component?: string }, scope, `items[${index}].`);
+}
+
+/** 校验 kind 对应的 path/component 规则（menu 之外的动作与菜单项共用）。 */
+function validateActionPayload(
+  dir: string,
+  def: { kind: string; path?: string; component?: string },
+  scope: 'global' | 'session',
+  prefix = '',
+): string | undefined {
+  if (def.kind === 'navigate') {
+    if (scope === 'session') return `${prefix}navigate 仅允许管理页 global 注册（会话页不支持路由跳转）`;
+    if (typeof def.path !== 'string' || !def.path.startsWith('/')) {
+      return `${prefix}path 必须以 / 开头（navigate 必填）`;
+    }
+    if (def.component !== undefined) return `${prefix}navigate 不能再给 component`;
+    return undefined;
+  }
+  if (def.kind === 'panel' || def.kind === 'modal' || def.kind === 'command' || def.kind === 'custom') {
+    if (def.path !== undefined) return `${prefix}${def.kind} 不能给 path（仅 navigate 使用）`;
+    if (typeof def.component !== 'string' || !def.component) {
+      return `${prefix}component 必须是 web/<name>.js 的名字（${def.kind} 必填）`;
+    }
+    if (!componentFileExists(dir, def.component)) {
+      return `${prefix}入口文件不存在：web/${def.component}.js`;
+    }
+    return undefined;
+  }
+  return `${prefix}未知 kind ${String(def.kind)}`;
+}
+
+/** 校验完整 ToolbarActionDefinition（global / session 共用，scope 决定 navigate 与 activation 限制）。 */
+function validateToolbarAction(
+  dir: string,
+  def: unknown,
+  scope: 'global' | 'session',
+): string | undefined {
+  if (!def || typeof def !== 'object' || Array.isArray(def)) return '动作必须是对象';
+  const a = def as Partial<ToolbarActionDefinition>;
+  if (typeof a.id !== 'string' || !a.id) return 'id 必须是非空字符串';
+  if (typeof a.title !== 'string' || !a.title) return 'title 必须是非空字符串';
+  if (a.icon !== undefined && (typeof a.icon !== 'string' || !a.icon)) return 'icon 必须是非空字符串（可省略，省略时宿主渲染文字按钮）';
+  if (a.order !== undefined && (typeof a.order !== 'number' || !Number.isFinite(a.order))) return 'order 必须是有限数字';
+  if (a.compact !== undefined && (typeof a.compact !== 'string' || !TOOLBAR_COMPACT_VALUES.has(a.compact))) {
+    return `compact 只能是 inline/menu/hide，收到 ${String(a.compact)}`;
+  }
+  if (a.activation !== undefined) {
+    if (!isExtensionActivation(a.activation)) return `activation 只能是 plugin/always，收到 ${String(a.activation)}`;
+    if (scope === 'global') return '全局 headerAction 不支持 activation（仅会话级扩展点）';
+  }
+  if (a.badge !== undefined) {
+    if (!a.badge || typeof a.badge !== 'object' || typeof a.badge.endpoint !== 'string' || !a.badge.endpoint.startsWith('/')) {
+      return 'badge.endpoint 必须以 / 开头';
+    }
+  }
+  if (!isToolbarActionKind(a.kind)) {
+    return `kind 必须是 navigate/panel/modal/command/menu/custom，收到 ${String(a.kind)}`;
+  }
+  if (a.kind === 'menu') {
+    if (a.path !== undefined || a.component !== undefined) return 'menu 不能同时提供 path/component';
+    if (!Array.isArray(a.items) || a.items.length === 0) return 'menu.items 必须是非空数组';
+    const ids = new Set<string>();
+    for (let i = 0; i < a.items.length; i += 1) {
+      const item = a.items[i];
+      const itemErr = validateToolbarActionItem(dir, item, i, scope);
+      if (itemErr) return itemErr;
+      const id = (item as ToolbarActionItem).id;
+      if (ids.has(id)) return `menu.items[${i}].id 重复（${id}）`;
+      ids.add(id);
+    }
+    return undefined;
+  }
+  if (a.items !== undefined) return '只有 kind=menu 可以提供 items';
+  return validateActionPayload(dir, a as { kind: string; path?: string; component?: string }, scope);
+}
+
+function registerToolbarAction(
+  pluginId: string,
+  dir: string,
+  def: ToolbarActionDefinition,
+  scope: 'global' | 'session',
+): Disposer {
   const entry = entryFor(pluginId).extensions;
-  if (!def || typeof def.id !== 'string' || !def.id) return reject(pluginId, 'headerAction', '?', 'id 必须是非空字符串');
-  if (typeof def.icon !== 'string' || !def.icon) return reject(pluginId, 'headerAction', def.id, 'icon 必须是非空字符串');
-  if (typeof def.title !== 'string' || !def.title) return reject(pluginId, 'headerAction', def.id, 'title 必须是非空字符串');
-  if (typeof def.component !== 'string' || !def.component) {
-    return reject(pluginId, 'headerAction', def.id, 'component 必须是 web/<name>.js 的名字');
+  const rejectKind = scope === 'global' ? 'headerAction' : 'sessionHeaderAction';
+  const label = scope === 'global' ? 'headerAction' : 'sessionHeaderAction';
+  const id = def && typeof def.id === 'string' && def.id ? def.id : '?';
+  const error = validateToolbarAction(dir, def, scope);
+  if (error) return reject(pluginId, rejectKind, id, error);
+  const list = scope === 'global' ? entry.headerActions : entry.sessionHeaderActions;
+  if (list.some((h) => h.id === def.id)) {
+    return reject(pluginId, rejectKind, def.id, `同一插件内 ${label} id 重复`);
   }
-  if (entry.headerActions.some((h) => h.id === def.id)) {
-    return reject(pluginId, 'headerAction', def.id, '同一插件内 headerAction id 重复');
-  }
-  const file = path.join(dir, 'web', `${def.component}.js`);
-  if (!existsSync(file)) {
-    return reject(pluginId, 'headerAction', def.id, `入口文件不存在：${path.relative(dir, file)}`);
-  }
-  if (def.badge && typeof def.badge.endpoint === 'string' && !def.badge.endpoint.startsWith('/')) {
-    return reject(pluginId, 'headerAction', def.id, 'badge.endpoint 必须以 / 开头');
-  }
-  entry.headerActions.push({ ...def });
+  const stored: ToolbarActionDefinition = {
+    ...def,
+    ...(scope === 'session' ? { activation: def.activation ?? 'plugin' } : {}),
+    ...(def.items ? { items: def.items.map((item) => ({ ...item })) } : {}),
+  };
+  if (scope === 'global') entry.headerActions.push(stored);
+  else entry.sessionHeaderActions.push(stored);
   return track(pluginId, () => {
-    entry.headerActions = entry.headerActions.filter((h) => h.id !== def.id);
+    if (scope === 'global') entry.headerActions = entry.headerActions.filter((h) => h.id !== def.id);
+    else entry.sessionHeaderActions = entry.sessionHeaderActions.filter((h) => h.id !== def.id);
   });
+}
+
+/** R11 管理页顶栏动作（global scope）。 */
+function registerHeaderAction(pluginId: string, dir: string, def: ToolbarActionDefinition): Disposer {
+  return registerToolbarAction(pluginId, dir, def, 'global');
+}
+
+/** R11 会话页顶栏动作（session scope；不允许 navigate）。 */
+function registerSessionHeaderAction(pluginId: string, dir: string, def: ToolbarActionDefinition): Disposer {
+  return registerToolbarAction(pluginId, dir, def, 'session');
 }
 
 function registerSurface(pluginId: string, dir: string, def: SurfaceRegistration): Disposer {
@@ -397,6 +545,12 @@ function registerSurface(pluginId: string, dir: string, def: SurfaceRegistration
       `invalid-slot-name：槽位名 ${String(def.slot)} 既不是平台空间（${PLUGIN_SLOT_NAMES.join(', ')}），也不是插件空间的 <key>.<name>`,
     );
   }
+  if (def.activation !== undefined && !isExtensionActivation(def.activation)) {
+    return reject(pluginId, 'surface', def.id, `activation 只能是 plugin/always，收到 ${String(def.activation)}`);
+  }
+  if (!platformSlot && def.activation !== undefined) {
+    return reject(pluginId, 'surface', def.id, '插件空间槽位不支持 activation（仅会话级扩展点）');
+  }
   if (typeof def.entry !== 'string' || !def.entry) return reject(pluginId, 'surface', def.id, 'entry 必须是文件名');
   const key = `${def.slot}::${def.id}`;
   if (surfaceIds.has(key)) return reject(pluginId, 'surface', def.id, `槽位 ${def.slot} 内已有同名挂载点`);
@@ -405,10 +559,54 @@ function registerSurface(pluginId: string, dir: string, def: SurfaceRegistration
     return reject(pluginId, 'surface', def.id, `入口文件不存在：${path.relative(dir, file)}`);
   }
   surfaceIds.add(key);
-  entry.surfaces.push({ ...def, scope: platformSlot ? 'session' : 'global' });
+  entry.surfaces.push({
+    ...def,
+    scope: platformSlot ? 'session' : 'global',
+    ...(platformSlot ? { activation: def.activation ?? 'plugin' } : {}),
+  });
   return track(pluginId, () => {
     surfaceIds.delete(key);
     entry.surfaces = entry.surfaces.filter((s) => !(s.slot === def.slot && s.id === def.id));
+  });
+}
+
+const MESSAGE_RENDERER_TARGETS = new Set(['user-bubble', 'user-images', 'user-files', 'system-event', 'custom-message']);
+
+/** R12 消息渲染器替换（session scope；当前仅 user-bubble）。 */
+function registerMessageRenderer(pluginId: string, dir: string, def: MessageRendererRegistration): Disposer {
+  const entry = entryFor(pluginId).extensions;
+  if (!def || typeof def.id !== 'string' || !def.id) {
+    return reject(pluginId, 'messageRenderer', '?', 'id 必须是非空字符串');
+  }
+  if (typeof def.target !== 'string' || !MESSAGE_RENDERER_TARGETS.has(def.target)) {
+    return reject(pluginId, 'messageRenderer', def.id, `target 只能是 ${[...MESSAGE_RENDERER_TARGETS].join('/')}，收到 ${String(def.target)}`);
+  }
+  if (def.title !== undefined && (typeof def.title !== 'string' || !def.title)) {
+    return reject(pluginId, 'messageRenderer', def.id, 'title 必须是非空字符串（可省略）');
+  }
+  if (def.order !== undefined && (typeof def.order !== 'number' || !Number.isFinite(def.order))) {
+    return reject(pluginId, 'messageRenderer', def.id, 'order 必须是有限数字');
+  }
+  if (def.match !== undefined) {
+    if (typeof def.match !== 'string' || !def.match) return reject(pluginId, 'messageRenderer', def.id, 'match 必须是非空字符串（可省略）');
+    if (def.target !== 'custom-message') return reject(pluginId, 'messageRenderer', def.id, 'match 仅 custom-message 使用');
+  }
+  if (def.activation !== undefined && !isExtensionActivation(def.activation)) {
+    return reject(pluginId, 'messageRenderer', def.id, `activation 只能是 plugin/always，收到 ${String(def.activation)}`);
+  }
+  if (typeof def.entry !== 'string' || !def.entry) {
+    return reject(pluginId, 'messageRenderer', def.id, 'entry 必须是文件名');
+  }
+  if (entry.messageRenderers.some((r) => r.id === def.id)) {
+    return reject(pluginId, 'messageRenderer', def.id, '同一插件内 messageRenderer id 重复');
+  }
+  const file = path.join(dir, 'web', `${def.entry}.js`);
+  if (!existsSync(file)) {
+    return reject(pluginId, 'messageRenderer', def.id, `入口文件不存在：${path.relative(dir, file)}`);
+  }
+  entry.messageRenderers.push({ ...def, activation: def.activation ?? 'plugin' });
+  return track(pluginId, () => {
+    entry.messageRenderers = entry.messageRenderers.filter((r) => r.id !== def.id);
   });
 }
 
@@ -421,6 +619,12 @@ function registerToolCard(pluginId: string, dir: string, def: ToolCardRegistrati
     return reject(pluginId, 'toolCard', def.tool, `match 只能是 exact/prefix，收到 ${String(def.match)}`);
   }
   if (!TOOL_MODES.has(def.mode)) return reject(pluginId, 'toolCard', def.tool, `mode 只能是 replace/regions`);
+  if (def.fold !== undefined && def.fold !== 'never') {
+    return reject(pluginId, 'toolCard', def.tool, `fold 只能是 never，收到 ${String(def.fold)}`);
+  }
+  if (def.activation !== undefined && !isExtensionActivation(def.activation)) {
+    return reject(pluginId, 'toolCard', def.tool, `activation 只能是 plugin/always，收到 ${String(def.activation)}`);
+  }
   if (entry.toolCards.some((t) => t.tool === def.tool && (t.match ?? 'exact') === (def.match ?? 'exact'))) {
     return reject(pluginId, 'toolCard', def.tool, '同一 tool 重复接管');
   }
@@ -443,7 +647,7 @@ function registerToolCard(pluginId: string, dir: string, def: ToolCardRegistrati
       }
     }
   }
-  entry.toolCards.push({ ...def });
+  entry.toolCards.push({ ...def, activation: def.activation ?? 'plugin' });
   return track(pluginId, () => {
     entry.toolCards = entry.toolCards.filter((t) => !(t.tool === def.tool && (t.match ?? 'exact') === (def.match ?? 'exact')));
   });
@@ -569,12 +773,16 @@ function buildHost(plugin: LoadedPlugin, phase: 'register' | 'init'): PluginHost
   session: {
     surfaces: { register(def: SurfaceRegistration): Disposer };
     toolCards: { register(def: ToolCardRegistration): Disposer };
+    headerActions: { register(def: ToolbarActionDefinition): Disposer };
+    messageRenderers: { register(def: MessageRendererRegistration): Disposer };
   };
   ui: {
     page(def: PageDefinition): Disposer;
     slot(def: SlotDefinition): Disposer;
-    headerAction(def: HeaderActionDefinition): Disposer;
+    headerAction(def: ToolbarActionDefinition): Disposer;
     toolCard(def: ToolCardRegistration): Disposer;
+    messageRenderer(def: MessageRendererRegistration): Disposer;
+    directory(def: DirectoryDefinition): Disposer;
   };
   http: { route(def: RouteRegistration): Disposer };
   methods: { handle(name: string, handler: ReverseMethodHandlerWithoutSession): Disposer };
@@ -631,12 +839,19 @@ function buildHost(plugin: LoadedPlugin, phase: 'register' | 'init'): PluginHost
       if (!def || typeof def.path !== 'string' || !def.path.startsWith('/')) {
         return reject(id, 'page', String(def?.path), 'path 必须以 / 开头');
       }
+      if (typeof def.label !== 'string' || !def.label) {
+        return reject(id, 'page', def.path, 'label 必须是非空字符串');
+      }
+      if (!def.directory && (typeof def.component !== 'string' || !def.component)) {
+        return reject(id, 'page', def.path, '非目录页面必须给 component');
+      }
       // 组件名即页面 id：`/im/channels` → 页面 id 由插件内部 key + 路径派生，避免跨插件撞车。
       const pageId = `${key}${def.path}`;
       const pageDisposer = registerPage(id, {
         id: pageId,
-        entry: def.component,
+        entry: def.directory ? '' : (def.component ?? ''),
         path: def.path,
+        ...(def.directory ? { directory: true } : {}),
         ...(typeof def.parent === 'string' && def.parent ? { parent: def.parent } : {}),
       });
       if (pageDisposer === noopDisposer) return pageDisposer;
@@ -654,6 +869,10 @@ function buildHost(plugin: LoadedPlugin, phase: 'register' | 'init'): PluginHost
         pageDisposer();
       });
     },
+    /** 纯目录一级节点：无路由/无组件；子页用 `parent: path` 挂到它下面。 */
+    directory(def: DirectoryDefinition): Disposer {
+      return ui.page({ ...def, directory: true });
+    },
     /** R9 局部挂载点：槽位名只能取平台已定义的。 */
     slot(def: SlotDefinition): Disposer {
       return registerSurface(id, dir, {
@@ -663,10 +882,12 @@ function buildHost(plugin: LoadedPlugin, phase: 'register' | 'init'): PluginHost
         title: def.title ?? def.id,
         icon: def.icon,
         order: def.order,
+        ...(def.activation ? { activation: def.activation } : {}),
       });
     },
-    headerAction: (def: HeaderActionDefinition) => registerHeaderAction(id, dir, def),
+    headerAction: (def: ToolbarActionDefinition) => registerHeaderAction(id, dir, def),
     toolCard: (def: ToolCardRegistration) => registerToolCard(id, dir, def),
+    messageRenderer: (def: MessageRendererRegistration) => registerMessageRenderer(id, dir, def),
   };
 
   return {
@@ -908,6 +1129,8 @@ function buildHost(plugin: LoadedPlugin, phase: 'register' | 'init'): PluginHost
     session: {
       surfaces: { register: (def) => registerSurface(id, dir, def) },
       toolCards: { register: (def) => registerToolCard(id, dir, def) },
+      headerActions: { register: (def) => registerSessionHeaderAction(id, dir, def) },
+      messageRenderers: { register: (def) => registerMessageRenderer(id, dir, def) },
     },
     log(level, message, extra) {
       logger[level]({ pluginId: id, ...extra }, message);
@@ -1329,8 +1552,10 @@ export function getPluginExtensions(id: string): PluginExtensions {
     menus: [...entry.extensions.menus],
     pages: [...entry.extensions.pages],
     headerActions: [...entry.extensions.headerActions],
+    sessionHeaderActions: [...entry.extensions.sessionHeaderActions],
     surfaces: [...entry.extensions.surfaces],
     toolCards: [...entry.extensions.toolCards],
+    messageRenderers: [...entry.extensions.messageRenderers],
     rejected: [...entry.extensions.rejected],
   };
 }
@@ -1345,13 +1570,13 @@ export interface GlobalExtensionItem<T> {
 export function listGlobalExtensions(): {
   menus: GlobalExtensionItem<MenuRegistration>[];
   pages: GlobalExtensionItem<PageRegistration>[];
-  headerActions: GlobalExtensionItem<HeaderActionDefinition>[];
+  headerActions: GlobalExtensionItem<ToolbarActionDefinition>[];
   /** 插件空间槽位（`<key>.<name>`）：宿主插件自己装载，与页面同级全局可见。 */
   surfaces: GlobalExtensionItem<SurfaceRegistration>[];
 } {
   const menus: GlobalExtensionItem<MenuRegistration>[] = [];
   const pages: GlobalExtensionItem<PageRegistration>[] = [];
-  const headerActions: GlobalExtensionItem<HeaderActionDefinition>[] = [];
+  const headerActions: GlobalExtensionItem<ToolbarActionDefinition>[] = [];
   const surfaces: GlobalExtensionItem<SurfaceRegistration>[] = [];
   for (const [pluginId, entry] of store) {
     const key = keyFor(pluginId);
@@ -1371,7 +1596,8 @@ export function listGlobalExtensions(): {
   headerActions.sort(
     (a, b) =>
       (a.def.order ?? Number.MAX_SAFE_INTEGER) - (b.def.order ?? Number.MAX_SAFE_INTEGER) ||
-      a.pluginId.localeCompare(b.pluginId),
+      a.pluginId.localeCompare(b.pluginId) ||
+      a.def.id.localeCompare(b.def.id),
   );
   // 排序：显式 order 优先，其次 pluginId+id（稳定输出）
   menus.sort((a, b) => (a.def.order ?? Number.MAX_SAFE_INTEGER) - (b.def.order ?? Number.MAX_SAFE_INTEGER) || a.def.id.localeCompare(b.def.id));
@@ -1431,25 +1657,71 @@ export function listGlobalPageItems(): GlobalPageItem[] {
   return out;
 }
 
-/** 会话级注册（槽位 / 工具卡片），只保留 `enabledIds` 里的插件。 */
+/**
+ * 会话级注册（槽位 / 工具卡片 / 顶栏动作）。
+ *
+ * 过滤规则：插件在会话启用列表中（enabledIds）或扩展声明 `activation: 'always'`。
+ * `always` 只绕过会话启用列表；插件 registry `enabled:false` / kill switch 在装载层已经挡住
+ * （未装载的插件不在 store 里，也就没有贡献）。
+ */
+export function sessionExtensionActive(
+  pluginId: string,
+  def: { activation?: ExtensionActivation },
+  enabledIds: ReadonlySet<string>,
+): boolean {
+  return enabledIds.has(pluginId) || def.activation === 'always';
+}
+
 export function listSessionExtensions(enabledIds: ReadonlySet<string>): {
   surfaces: GlobalExtensionItem<SurfaceRegistration>[];
   toolCards: GlobalExtensionItem<ToolCardRegistration>[];
+  headerActions: GlobalExtensionItem<ToolbarActionDefinition>[];
+  messageRenderers: GlobalExtensionItem<MessageRendererRegistration>[];
 } {
   const surfaces: GlobalExtensionItem<SurfaceRegistration>[] = [];
   const toolCards: GlobalExtensionItem<ToolCardRegistration>[] = [];
+  const headerActions: GlobalExtensionItem<ToolbarActionDefinition>[] = [];
+  const messageRenderers: GlobalExtensionItem<MessageRendererRegistration>[] = [];
   for (const [pluginId, entry] of store) {
-    if (!enabledIds.has(pluginId)) continue;
     const key = keyFor(pluginId);
     for (const def of entry.extensions.surfaces) {
-      // 会话级接口只返回 session scope（平台 rail 槽位）；global（插件空间）走 /api/extensions。
+      // 会话级接口只返回 session scope（平台 sidebar 槽位）；global（插件空间）走 /api/extensions。
       if ((def as SurfaceRegistration & { scope?: string }).scope !== 'session') continue;
+      if (!sessionExtensionActive(pluginId, def, enabledIds)) continue;
       surfaces.push({ pluginId, key, def });
     }
-    for (const def of entry.extensions.toolCards) toolCards.push({ pluginId, key, def });
+    for (const def of entry.extensions.toolCards) {
+      if (!sessionExtensionActive(pluginId, def, enabledIds)) continue;
+      toolCards.push({ pluginId, key, def });
+    }
+    for (const def of entry.extensions.sessionHeaderActions) {
+      if (!sessionExtensionActive(pluginId, def, enabledIds)) continue;
+      headerActions.push({ pluginId, key, def });
+    }
+    for (const def of entry.extensions.messageRenderers) {
+      if (!sessionExtensionActive(pluginId, def, enabledIds)) continue;
+      messageRenderers.push({ pluginId, key, def });
+    }
   }
-  surfaces.sort((a, b) => (a.def.order ?? Number.MAX_SAFE_INTEGER) - (b.def.order ?? Number.MAX_SAFE_INTEGER));
-  return { surfaces, toolCards };
+  surfaces.sort(
+    (a, b) =>
+      (a.def.order ?? Number.MAX_SAFE_INTEGER) - (b.def.order ?? Number.MAX_SAFE_INTEGER) ||
+      a.pluginId.localeCompare(b.pluginId) ||
+      a.def.id.localeCompare(b.def.id),
+  );
+  headerActions.sort(
+    (a, b) =>
+      (a.def.order ?? Number.MAX_SAFE_INTEGER) - (b.def.order ?? Number.MAX_SAFE_INTEGER) ||
+      a.pluginId.localeCompare(b.pluginId) ||
+      a.def.id.localeCompare(b.def.id),
+  );
+  messageRenderers.sort(
+    (a, b) =>
+      (a.def.order ?? Number.MAX_SAFE_INTEGER) - (b.def.order ?? Number.MAX_SAFE_INTEGER) ||
+      a.pluginId.localeCompare(b.pluginId) ||
+      a.def.id.localeCompare(b.def.id),
+  );
+  return { surfaces, toolCards, headerActions, messageRenderers };
 }
 
 /**

@@ -71,7 +71,7 @@ export function createPluginsRouter(deps: PluginsRouterDeps): Hono {
         pluginId: id,
         key: plugin?.key ?? '',
         loaded: false,
-        extensions: { menus: [], pages: [], headerActions: [], routes: [], surfaces: [], toolCards: [], rejected: [] },
+        extensions: { menus: [], pages: [], headerActions: [], sessionHeaderActions: [], routes: [], surfaces: [], toolCards: [], messageRenderers: [], rejected: [] },
         interop: { topics: [], services: [] },
         actions: [],
         reverseMethods: [],

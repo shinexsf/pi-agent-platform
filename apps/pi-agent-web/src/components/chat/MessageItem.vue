@@ -3,9 +3,14 @@ import { computed, ref, watch } from 'vue'
 import type { MessageDTO } from '@pi-agent-platform/shared-types'
 import MarkdownView from './MarkdownView.vue'
 import ImageGrid from './ImageGrid.vue'
+import PluginUserMessageBubble from './PluginUserMessageBubble.vue'
+import SystemEventCard from './SystemEventCard.vue'
+import CustomMessageCard from './CustomMessageCard.vue'
+import { parseSystemEvent } from './systemEvent'
 import { resolveToolBlock } from './tool-blocks'
 import PluginToolCard from './tool-blocks/PluginToolCard.vue'
 import { ruleFor } from './tool-blocks/pluginToolCards'
+import { rendererFor } from '../../plugins/messageRenderers'
 
 const props = defineProps<{
   message: MessageDTO
@@ -15,6 +20,8 @@ const props = defineProps<{
   rewindDisabled?: boolean
   /** true = 只渲染 assistant 正文（thinking/tool 卡片已由 ProcessGroup 接管）。 */
   contentOnly?: boolean
+  /** 当前会话 id（传给 R12 消息渲染器 host.sessionId）。 */
+  sessionId?: string
 }>()
 const emit = defineEmits<{
   retry: [userMessageText: string, agentId: string]
@@ -27,6 +34,14 @@ const emit = defineEmits<{
 }>()
 
 const isUser = computed(() => props.message.role === 'user')
+const isCustom = computed(() => props.message.role === 'custom')
+const parsedSystemEvent = computed(() => (isUser.value ? parseSystemEvent(props.message.content ?? '') : null))
+const isSystemEvent = computed(() => parsedSystemEvent.value !== null)
+const systemEventRule = computed(() => (isSystemEvent.value ? rendererFor('system-event') : undefined))
+const customRule = computed(() => (isCustom.value ? rendererFor('custom-message', { customType: props.message.customType }) : undefined))
+const userBubbleRule = computed(() => (isUser.value && !isSystemEvent.value ? rendererFor('user-bubble') : undefined))
+const userImagesRule = computed(() => (isUser.value && !isSystemEvent.value ? rendererFor('user-images') : undefined))
+const userFilesRule = computed(() => (isUser.value && !isSystemEvent.value ? rendererFor('user-files') : undefined))
 const isError = computed(() => props.message.role === 'error')
 const showCopyBtn = ref(false)
 /** user 消息的悬停操作（回到这里）显示位。 */
@@ -219,8 +234,32 @@ async function downloadFile(attId: string, fileName: string) {
     - result inside card with max-height + scrollbar
   -->
 
+  <!-- System-event 信封（默认内置卡片；R12 system-event 渲染器可替换） -->
+  <div v-if="isSystemEvent" class="message-system-event">
+    <PluginUserMessageBubble
+      v-if="systemEventRule"
+      :rule="systemEventRule"
+      :message="message"
+      :file-attachments="fileAttachments"
+      :session-id="sessionId"
+    />
+    <SystemEventCard v-else :event="parsedSystemEvent!" />
+  </div>
+
+  <!-- pi custom message / custom role（默认内置卡片；R12 custom-message 渲染器可替换） -->
+  <div v-else-if="isCustom" class="message-custom">
+    <PluginUserMessageBubble
+      v-if="customRule"
+      :rule="customRule"
+      :message="message"
+      :file-attachments="fileAttachments"
+      :session-id="sessionId"
+    />
+    <CustomMessageCard v-else :message="message" />
+  </div>
+
   <!-- User 消息 -->
-  <div v-if="isUser" class="message-user" @mouseenter="showUserActions = true" @mouseleave="showUserActions = false">
+  <div v-else-if="isUser" class="message-user" @mouseenter="showUserActions = true" @mouseleave="showUserActions = false">
     <!-- 悬停操作：回到这条消息输入之前那一刻（leaf 回退 + 文本回填输入框） -->
     <button
       v-show="showUserActions && !rewindDisabled"
@@ -231,18 +270,37 @@ async function downloadFile(attId: string, fileName: string) {
     >
       ↺ 回到这里
     </button>
-    <div class="message-user-bubble">
+    <PluginUserMessageBubble
+      v-if="userBubbleRule"
+      :rule="userBubbleRule"
+      :message="message"
+      :file-attachments="fileAttachments"
+      :session-id="sessionId"
+    />
+    <div v-else class="message-user-bubble">
       <span class="message-user-text">{{ userDisplayContent }}</span>
-      <!-- Render image attachments below the user bubble.
-           Server-rendered (history) + client-attached (live useSSE.send)
-           both reach this template with the same `message.images` shape. -->
+      <!-- 内置图片渲染（R12 user-images 可替换） -->
+      <PluginUserMessageBubble
+        v-if="userImagesRule && message.images && message.images.length > 0"
+        :rule="userImagesRule"
+        :message="message"
+        :file-attachments="fileAttachments"
+        :session-id="sessionId"
+      />
       <ImageGrid
-        v-if="message.images && message.images.length > 0"
+        v-else-if="message.images && message.images.length > 0"
         :images="message.images"
         variant="user"
       />
-      <!-- Non-image file attachments -->
-      <div v-if="fileAttachments && fileAttachments.length > 0" class="file-attachments">
+      <!-- 内置文件卡片渲染（R12 user-files 可替换） -->
+      <PluginUserMessageBubble
+        v-if="userFilesRule && fileAttachments && fileAttachments.length > 0"
+        :rule="userFilesRule"
+        :message="message"
+        :file-attachments="fileAttachments"
+        :session-id="sessionId"
+      />
+      <div v-else-if="fileAttachments && fileAttachments.length > 0" class="file-attachments">
         <button
           v-for="f in fileAttachments"
           :key="f.attId"
@@ -338,6 +396,7 @@ async function downloadFile(attId: string, fileName: string) {
           :rule="entry.replaceRule"
           :call="entry.tc"
           :streaming="isStreaming"
+          :session-id="sessionId"
         />
         <component
           :is="entry.block.component"
@@ -635,6 +694,14 @@ async function downloadFile(attId: string, fileName: string) {
 }
 
 .message-error {
+  clear: both;
+  padding: 4px 0;
+  display: flex;
+  justify-content: flex-start;
+}
+
+.message-system-event,
+.message-custom {
   clear: both;
   padding: 4px 0;
   display: flex;

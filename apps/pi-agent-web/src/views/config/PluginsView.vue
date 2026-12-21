@@ -174,27 +174,75 @@ async function openDetail(routeKey: string): Promise<void> {
 const extensions = computed(() => contributions.value?.extensions ?? null);
 const declared = computed(() => contributions.value?.declared ?? {});
 
+function activationLabel(activation: string | undefined): string {
+  return activation === 'always' ? '全局生效' : '随会话启用';
+}
+
+function actionTarget(action: {
+  kind: string;
+  path?: string;
+  component?: string;
+  items?: Array<{ kind: string }>;
+}): string {
+  if (action.kind === 'navigate') return action.path ?? '(缺 path)';
+  if (action.kind === 'menu') {
+    const kinds = (action.items ?? []).map((item) => item.kind).join('/');
+    return `menu(${action.items?.length ?? 0}${kinds ? `: ${kinds}` : ''})`;
+  }
+  return `web/${action.component}.js`;
+}
+
 /** 已注册的界面贡献（菜单 / 页面 / 顶栏动作 / 槽位 / 工具卡片 / HTTP 路由 / 反向方法）。 */
 const contributedUi = computed(() => {
   const ext = extensions.value;
   if (!ext) return [];
-  const rows: Array<{ kind: string; id: string; detail: string }> = [];
+  const rows: Array<{ kind: string; id: string; detail: string; activation?: string }> = [];
   for (const action of ext.headerActions) {
-    rows.push({ kind: '顶栏动作', id: action.id, detail: `${action.icon} · ${action.title} · web/${action.component}.js` });
+    rows.push({
+      kind: '顶栏动作（global）',
+      id: action.id,
+      detail: `${action.kind} · ${action.icon ?? '文字'} · ${action.title} · ${actionTarget(action)}`,
+    });
+  }
+  for (const action of ext.sessionHeaderActions ?? []) {
+    rows.push({
+      kind: '顶栏动作（session）',
+      id: action.id,
+      detail: `${action.kind} · ${action.icon ?? '文字'} · ${action.title} · ${actionTarget(action)}`,
+      activation: activationLabel(action.activation),
+    });
   }
   for (const menu of ext.menus) {
     rows.push({ kind: '菜单', id: menu.id, detail: `${menu.label}${menu.parent ? ` → ${menu.parent}` : ''} → page:${menu.page}` });
   }
-  for (const page of ext.pages) rows.push({ kind: '页面', id: page.id, detail: page.entry });
+  for (const page of ext.pages) rows.push({ kind: page.directory ? '目录节点' : '页面', id: page.id, detail: page.directory ? `(directory) ${page.path ?? ''}` : page.entry });
   for (const surface of ext.surfaces) {
     const scope = (surface as { scope?: string }).scope ?? '-';
-    rows.push({ kind: '槽位', id: surface.id, detail: `${surface.slot} (${scope}) · ${surface.title} · web/${surface.entry}.js` });
+    rows.push({
+      kind: '槽位',
+      id: surface.id,
+      detail: `${surface.slot} (${scope}) · ${surface.title} · web/${surface.entry}.js`,
+      ...(scope === 'session' ? { activation: activationLabel(surface.activation) } : {}),
+    });
   }
   for (const tool of ext.toolCards) {
     const desc = tool.mode === 'replace'
       ? `整卡替换 → web/${tool.entry}.js`
       : `区域替换 ${Object.keys(tool.regions ?? {}).join('/')}`;
-    rows.push({ kind: '工具卡片', id: tool.tool, detail: `${tool.match ?? 'exact'} · ${desc}` });
+    rows.push({
+      kind: '工具卡片',
+      id: tool.tool,
+      detail: `${tool.match ?? 'exact'} · ${desc}${tool.fold === 'never' ? ' · fold=never' : ''}`,
+      activation: activationLabel(tool.activation),
+    });
+  }
+  for (const renderer of ext.messageRenderers ?? []) {
+    rows.push({
+      kind: '消息渲染器',
+      id: renderer.id,
+      detail: `${renderer.target} · ${renderer.title ?? renderer.id} · web/${renderer.entry}.js`,
+      activation: activationLabel(renderer.activation),
+    });
   }
   const pluginKey = contributions.value?.key ?? detail.value?.plugin.key ?? '';
   for (const route of ext.routes) {
@@ -404,6 +452,7 @@ onMounted(load);
                   <tr>
                     <th>类型</th>
                     <th>id</th>
+                    <th>生效时机</th>
                     <th>说明</th>
                   </tr>
                 </thead>
@@ -411,6 +460,7 @@ onMounted(load);
                   <tr v-for="row in contributedUi" :key="`${row.kind}-${row.id}`">
                     <td>{{ row.kind }}</td>
                     <td class="mono">{{ row.id }}</td>
+                    <td>{{ row.activation ?? '—' }}</td>
                     <td class="mono">{{ row.detail }}</td>
                   </tr>
                 </tbody>

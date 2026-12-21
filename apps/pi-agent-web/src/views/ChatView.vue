@@ -13,8 +13,19 @@ import ThinkingSelector from '../components/chat/ThinkingSelector.vue'
 import ContextUsage from '../components/chat/ContextUsage.vue'
 import AppIcon from '../components/ui/AppIcon.vue'
 import SlotHost from '../components/plugin/SlotHost.vue'
-import { listSidebarSurfaces } from '../plugins/host'
+import ToolbarActionButton from '../components/plugin/ToolbarActionButton.vue'
+import ToolbarCustomItem from '../components/plugin/ToolbarCustomItem.vue'
+import { listSidebarSurfaces, listSessionHeaderActions } from '../plugins/host'
+import {
+  closeHeaderPanel,
+  executeToolbarAction,
+  flattenToolbarActions,
+  installPanelDismiss,
+  useActionBadges,
+  type ToolbarActionRecord,
+} from '../plugins/headerActions'
 import { refreshToolCardRules } from '../components/chat/tool-blocks/pluginToolCards'
+import { refreshMessageRendererRules } from '../plugins/messageRenderers'
 import { useMediaQuery } from '../composables/useMediaQuery'
 const route = useRoute()
 const router = useRouter()
@@ -155,6 +166,31 @@ function startSidebarResize(e: MouseEvent) {
 // 平台只提供布局容器；面板内部要不要 tabs / 多视图由插件自己决定。
 const sidebarSurfaces = ref<SidebarSurfaceItem[]>([])
 
+// 会话顶栏插件动作（Phase 2）：按服务端返回的会话启用列表 + activation 过滤。
+const sessionHeaderActions = ref<ToolbarActionRecord[]>([])
+const { badgeOf: sessionActionBadgeOf } = useActionBadges(sessionHeaderActions)
+const compactInlineActions = computed(() =>
+  sessionHeaderActions.value.filter((a) => a.compact === 'inline').slice(0, 1),
+)
+const compactInlineActionKeys = computed(
+  () => new Set(compactInlineActions.value.map((a) => `${a.pluginId}:${a.id}`)),
+)
+const compactMenuActions = computed(() =>
+  sessionHeaderActions.value.filter(
+    (a) => a.compact !== 'hide' && !compactInlineActionKeys.value.has(`${a.pluginId}:${a.id}`),
+  ),
+)
+const compactMenuRows = computed(() => flattenToolbarActions(compactMenuActions.value))
+
+async function onCompactAction(action: ToolbarActionRecord): Promise<void> {
+  headerMenuOpen.value = false
+  await executeToolbarAction(action, {
+    scope: 'session',
+    sessionId: sessionId.value,
+    placement: 'sheet',
+  })
+}
+
 const KNOWN_RAIL_ICONS = new Set([
   'brand','agents','sessions','automation','bell','architecture','wechat','qq','sun','moon',
   'plus','edit','trash','folder','model','tools','templates','refresh','menu','more',
@@ -169,9 +205,12 @@ function isKnownRailIcon(icon: string | undefined): boolean {
 async function loadSidebarSurfaces() {
   try {
     const sid = route.params.id as string | undefined
-    // 工具卡片规则与会话绑定：切会话时重新拉，避免把上一个会话的插件规则带过来
+    // 工具卡片规则 / 消息渲染器规则与会话绑定：切会话时重新拉，避免把上一个会话的插件规则带过来
     void refreshToolCardRules(sid)
+    void refreshMessageRendererRules(sid)
     const items = await listSidebarSurfaces(sid)
+    const actions = await listSessionHeaderActions(sid)
+    sessionHeaderActions.value = actions
     sidebarSurfaces.value = items.map(({ pluginId, surface }) => ({
       surfaceKey: `${pluginId}:${surface.id}`,
       pluginId,
@@ -214,14 +253,6 @@ function closeSidebar() {
 
 function closeDrawer() {
   closeSidebar()
-}
-
-function toggleMobileSidebar() {
-  if (sidebarOpen.value) {
-    closeSidebar()
-    return
-  }
-  builtinTab.value = 'run'
 }
 
 function onSelectModel(provider: string, modelId: string): void {
@@ -471,7 +502,10 @@ watch(
   () => notifyPluginsChatChanged(),
 )
 
+let uninstallPanelDismiss: (() => void) | null = null
+
 onMounted(async () => {
+  uninstallPanelDismiss = installPanelDismiss()
   window.addEventListener('click', onDocClick)
   window.addEventListener('resize', onWindowResize)
   window.addEventListener('pi:editor-draft', onEditorDraftEvent)
@@ -486,6 +520,9 @@ onMounted(async () => {
 
 onUnmounted(() => {
   if (chatChangedTimer) clearTimeout(chatChangedTimer)
+  uninstallPanelDismiss?.()
+  uninstallPanelDismiss = null
+  void closeHeaderPanel()
   window.removeEventListener('click', onDocClick)
   window.removeEventListener('resize', onWindowResize)
   window.removeEventListener('pi:editor-draft', onEditorDraftEvent)
@@ -530,21 +567,18 @@ onUnmounted(() => {
             <ContextUsage :session-id="sessionId" />
           </div>
 
-          <!-- 移动端：侧边栏开合入口（左侧 icon 列表在侧边栏内显示） -->
-          <button
-            v-if="isMobile"
-            class="close-btn sidebar-toggle-btn"
-            :class="{ active: sidebarOpen }"
-            type="button"
-            :title="sidebarOpen ? '收起侧栏' : '展开侧栏'"
-            :aria-expanded="sidebarOpen"
-            @click="toggleMobileSidebar"
-          >
-            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="3" y="4.5" width="18" height="15" rx="2.5" />
-              <path d="M15 4.5v15" />
-            </svg>
-          </button>
+          <!-- 会话顶栏插件动作（Phase 2）：桌面全部 inline；紧凑端仅 compact:'inline'（最多 1 个），其余进 ⋯ -->
+          <template v-for="action in isMobile ? compactInlineActions : sessionHeaderActions" :key="`${action.pluginId}:${action.id}`">
+            <ToolbarCustomItem v-if="action.kind === 'custom'" :action="action" :session-id="sessionId" />
+            <ToolbarActionButton
+              v-else
+              :action="action"
+              scope="session"
+              :session-id="sessionId"
+              :badge="sessionActionBadgeOf(action)"
+              variant="chat"
+            />
+          </template>
 
           <!-- 主题切换：亮 / 暗（存 localStorage，首次跟系统） -->
           <button
@@ -614,6 +648,29 @@ onUnmounted(() => {
                 </div>
                 <div class="header-menu-sep" />
               </template>
+              <template v-if="isMobile && compactMenuRows.length > 0">
+                <template v-for="row in compactMenuRows" :key="row.key">
+                  <div v-if="row.kind === 'label'" class="header-menu-group-title">{{ row.title }}</div>
+                  <button
+                    v-else-if="row.action"
+                    class="header-menu-item"
+                    type="button"
+                    role="menuitem"
+                    data-toolbar-action
+                    :data-plugin-id="row.action.pluginId"
+                    :data-action-id="row.action.id"
+                    :data-action-kind="row.action.kind"
+                    @click="onCompactAction(row.action)"
+                  >
+                    <AppIcon v-if="row.action.icon" :name="row.action.icon" :size="15" />
+                    <span>{{ row.action.title }}</span>
+                    <span v-if="sessionActionBadgeOf(row.action) > 0" class="header-menu-badge">
+                      {{ sessionActionBadgeOf(row.action) > 99 ? '99+' : sessionActionBadgeOf(row.action) }}
+                    </span>
+                  </button>
+                </template>
+                <div class="header-menu-sep" />
+              </template>
               <button class="header-menu-item" type="button" role="menuitem" :disabled="forking" @click="forkCurrent">
                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                   <circle cx="6" cy="6" r="2" />
@@ -637,13 +694,14 @@ onUnmounted(() => {
       </div>
     </header>
 
-    <!-- 会话内容区：桌面 [chat-main][rail][sidebar]；移动端 sidebar 覆盖 + 左侧 rail -->
+    <!-- 会话内容区：桌面 [chat-main][rail][sidebar]；移动端关闭态 rail 悬浮右上角，展开态覆盖会话区 + rail 贴左 -->
     <div class="chat-body" :class="{ 'is-mobile': isMobile, 'sidebar-open': sidebarOpen }">
       <main class="chat-main">
         <MessageList
           :messages="sse.messages.value"
           :sending="isRunning"
           :agent-id="agentId"
+          :session-id="sessionId"
           :file-attachments-by-msg="sse.fileAttachmentsByMsg.value"
           :has-more="sse.historyHasMore.value"
           :rewind-disabled="isRunning || rewinding"
@@ -671,7 +729,7 @@ onUnmounted(() => {
         </div>
       </main>
 
-      <!-- 悬浮 icon 列表：透明布局 gutter，无长条边框/背景栏；随 sidebar 边界移动 -->
+      <!-- 悬浮 icon 列表：桌面透明布局 gutter；移动端关闭态悬浮右上角，展开态贴覆盖层左侧 -->
       <aside class="chat-rail" :class="{ 'rail-active': sidebarOpen }">
         <button
           class="rail-btn"
@@ -1113,11 +1171,6 @@ onUnmounted(() => {
   min-width: 0;
 }
 
-.sidebar-toggle-btn.active {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
 /* 标题块：标题在上、Agent 名在下（小字），整体占满 header 左侧可用宽度 */
 .title-block {
   display: flex;
@@ -1356,6 +1409,27 @@ onUnmounted(() => {
   line-height: 1.4;
 }
 
+.header-menu-group-title {
+  padding: 6px 9px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--text-tertiary, #9ca3af);
+}
+
+.header-menu-badge {
+  margin-left: auto;
+  min-width: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--danger-soft, #fee2e2);
+  color: var(--danger, #b91c1c);
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
+}
+
 @media (max-width: 768px) {
   .chat-header {
     padding: 0 10px;
@@ -1370,10 +1444,23 @@ onUnmounted(() => {
     padding: 0 10px calc(12px + env(safe-area-inset-bottom));
   }
 
-  /* 移动端：sidebar 是从右侧滑入的全宽覆盖层；左侧保留 icon 列表，
-   * 面板占剩余宽度（不是底部 sheet，也不挤压会话区）。 */
+  /* 移动端关闭态：icon 列表悬浮在会话区右上角（与旧样式一致，不占顶栏按钮）。
+   * 点击图标后 sidebar 全宽覆盖会话区，icon 列表贴到覆盖层左侧。 */
   .chat-body.is-mobile .chat-rail {
-    display: none;
+    display: flex;
+    position: absolute;
+    top: 8px;
+    right: 6px;
+    left: auto;
+    bottom: auto;
+    z-index: 20;
+    width: 34px;
+    flex: none;
+    margin: 0;
+    padding: 4px 3px;
+    align-self: auto;
+    border-radius: 10px;
+    opacity: 0.78;
   }
 
   .chat-body.is-mobile.sidebar-open .chat-rail {
@@ -1382,6 +1469,7 @@ onUnmounted(() => {
     top: 0;
     bottom: 0;
     left: 0;
+    right: auto;
     z-index: 32;
     width: 34px;
     flex: none;
@@ -1392,6 +1480,7 @@ onUnmounted(() => {
     opacity: 1;
     background: transparent;
     box-shadow: none;
+    overflow-y: auto;
   }
 
   .chat-body.is-mobile .chat-sidebar {

@@ -60,6 +60,7 @@ export function syncPluginRoutes(router: Router): void {
   }
   const taken = new Set(router.getRoutes().map((r) => r.path));
   for (const page of pages.value) {
+    if (page.directory) continue;
     const path = pluginPagePath(page);
     if (taken.has(path)) continue;
     taken.add(path);

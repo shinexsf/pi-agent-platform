@@ -7,9 +7,9 @@
 ```mermaid
 flowchart TB
     subgraph SPA["Vue 3 SPA（/web/）"]
-        Shell["AppShell<br/>顶栏（平台动作 + R11 插件动作）<br/>抽屉导航 + 面包屑"]
+        Shell["AppShell<br/>顶栏（统一 R11 动作渲染器 / overflow / 浮层）<br/>抽屉导航 + 面包屑"]
         Views["内置视图<br/>Agents / Sessions / Config / Templates / Chat"]
-        PluginHost["前端插件宿主<br/>pages / rail surfaces / headerActions<br/>toolCards / eventBus / PluginWebHost"]
+        PluginHost["前端插件宿主<br/>pages / sidebar surfaces / toolbar actions<br/>toolCards / messageRenderers / eventBus / PluginWebHost"]
         PluginPages["PluginPageView<br/>+ 动态路由 syncPluginRoutes"]
         Shell --> Views
         Shell --> PluginPages
@@ -33,7 +33,7 @@ flowchart TB
 ## 核心思想
 
 - **Vue 3 SPA**（Vite 构建），不引重型组件库，业务组件自写；样式统一走全局 CSS 变量 + scoped style。
-- **导航数据驱动**：一级项来自路由 `meta.navLabel` / `navOrder` / `navIcon`（`components/layout/nav-tree.ts`）；二级项来自 `CONFIG_SECTIONS`（`/config`）与插件页面的 `parent` 路径（`ui.page({ parent: '/im' | 'config' })`）。
+- **导航数据驱动**：一级项来自路由 `meta.navLabel` / `navOrder` / `navIcon`（`components/layout/nav-tree.ts`）+ 插件页/纯目录节点；二级项来自 `CONFIG_SECTIONS`（`/config`）与插件页面的 `parent` 路径（`ui.page({ parent: '/im' | 'config' })`），二级项支持 `icon`（`NavLeaf.icon`，`AppDrawer` 渲染 `AppIcon`）；纯目录一级节点（`page.directory`）渲染为不可点击分组、不登记路由。
 - **插件把 UI 当扩展点**：页面、右侧 sidebar 容器（`chat.sidebar.right`）、顶栏动作、工具卡、事件都由服务端注册表驱动，前端只做消费与隔离（详见「前端插件宿主」）。
 - **配置是显式清单**：agent / session / 模板编辑都用同一套「全选 / 清空 / 清理无效项」资源控件；`config` 字段的设计由 `shared-types` 的 `AgentConfig` 决定，前端不引入「跟随默认」这层隐式回落。
 
@@ -73,12 +73,16 @@ flowchart TB
 
 ## 对话页布局（`views/ChatView.vue`）
 
-- **单会话单页**：顶栏整页宽（左侧标题双击改名 / agent 名；右侧内置 toolbar items：模型选择 → 思考等级 → 上下文占用卡片，随后主题切换 / 连接状态 / 会话菜单 `⋯`：fork、关闭）；紧凑端（`<= 768px`）模型/思考/上下文与菜单动作收进 `⋯`。主体 `chat-body` + 右侧停靠 sidebar；底部输入区（`InputBox`：左侧功能区附件 → 向右扩展，右侧功能区 → 向左扩展 + steer/发送）。
+- **单会话单页**：顶栏整页宽（左侧标题双击改名 / agent 名；右侧内置 toolbar items：模型选择 → 思考等级 → 上下文占用卡片 → **会话插件动作** → 主题切换 / 连接状态 / 会话菜单 `⋯`：fork、关闭）；紧凑端（`<= 768px`）模型/思考/上下文与插件动作收进 `⋯`（`compact:'inline'` 最多 1 个保留在顶栏，`hide` 不渲染），内置控件固定在插件动作之前。主体 `chat-body` + 右侧停靠 sidebar；底部输入区（`InputBox`：左侧功能区附件 → 向右扩展，右侧功能区 → 向左扩展 + steer/发送）。
 - **右侧 sidebar 布局**：桌面 `[chat-main][rail][chat-sidebar]`，右侧**停靠挤压**会话区（消息列与输入区在 `chat-main` 内保持居中并一起收窄）；sidebar 宽度可拖拽，最低 `280px`、默认 `380px`、无固定上限，最大受左侧 `chat-main` 最低 `420px` 限制（`max = viewport - 34 - 420`）。打开状态不持久化；宽度只在页面不刷新期间保留（不落 localStorage）。
+- **输入区插件槽位**：`InputBox.vue` 左侧功能区（附件后）挂 `SlotHost slot="chat.composer.left"`，右侧功能区（steer/send 前）挂 `SlotHost slot="chat.composer.right"`；按 surface order 线性挂载，宿主控制 `is-disabled`（disabled/sending）与移动端隐藏。
 - **rail**：悬浮样式（透明 34px gutter，无长条边框/背景栏），位于 `chat-main` 与 sidebar 之间，随 sidebar 边界左移；内置入口 = 运行态（状态 / 已用时 / 待处理 steer·follow-up / 最近用量）、上下文（用量条）、会话信息（`SessionInfoModal` 嵌入式）；**插件入口**来自 `chat.sidebar.right` 槽位（一个 surface = 一个 rail 入口 + 一块面板容器，按 `(pluginId, surfaceId)` 精确挂载，内部 tabs/多视图由插件自己处理）。rail 按钮优先用已知 `surface.icon`（AppIcon 名称），未知时回退 title 首字。
-- **移动端 / 窄窗（`<= 768px`）**：`chat.sidebar.right` 展开为从右侧滑入的侧边栏，覆盖会话区（不是底部 sheet），**左侧保留 icon 列表**（rail），面板占剩余宽度；顶栏保留侧栏开合按钮，面板头部有关闭按钮。
+- **移动端 / 窄窗（`<= 768px`）**：关闭态 rail 图标列表**悬浮在会话区右上角**（不占顶栏按钮）；点击图标后 `chat.sidebar.right` 展开为全宽覆盖层（不是底部 sheet）盖住会话区，rail 贴到覆盖层左侧（34px）、面板占剩余宽度；面板头部有关闭按钮，再点当前图标 / 关闭按钮收起重置回右上角悬浮态。
 - **事件与状态**：`useSSE` 维护历史分页（`HISTORY_PAGE_SIZE=50`，上滚加载更早）、`session_snapshot` / `agent_start` / `agent_settled` / `session_disposed` 与 `plugin` 事件帧；`useSessionRun` 合成运行态（`sending` 为乐观 UI）。
 - **工具卡片**（`components/chat/tool-blocks/`）：按工具名分派专用卡片（read/edit/bash/shell/grep/find/ls/write/fetch 等），无专用卡回落 `DefaultCard`；**插件可通过 R10 `toolCard` 接管整卡或 header/body/footer 区域**。MCP 工具按前缀走通用卡，不拆命名空间展示。
+- **用户消息气泡 / 消息渲染**：默认 `.message-user-bubble` 样式不变；R12 `messageRenderers` 支持 `user-bubble`（整气泡替换）、`user-images` / `user-files`（默认气泡内图片/文件区域替换）、`system-event`（内置 `SystemEventCard.vue` 解析信封，插件可替换）、`custom-message`（内置 `CustomMessageCard.vue`，插件可按 `match` customType 替换）；`plugins/messageRenderers.ts` 选 order 最小规则，`PluginUserMessageBubble.vue` 调 `mountMessageRenderer()` 挂载 `web/<entry>.js`；外层 `.message-user` 与「回到这里」按钮仍由平台渲染。
+- **工具卡折叠例外**：`processGroup.ts` 将匹配 `toolCard.fold === 'never'` 的工具调用拆出过程组，`MessageList.vue` 用 `StandaloneToolBlock.vue` 独立渲染；其余工具照常进 `ProcessGroup`。
+- **system-event / custom_message**：普通用户消息以 `<system-event` 开头时渲染 `SystemEventCard`（不再当蓝色气泡）；pi `custom_message` / `role:"custom"` 历史与实时消息进入 `CustomMessageCard`（display=false 跳过）。
 - **Markdown / Mermaid**：代码高亮 token 走主题变量；Mermaid 图使用 `htmlLabels: false`、按真实包围盒扩 viewBox、无限画布缩放平移；流式未闭合 fence 先显示源码。
 
 ## 前端插件宿主（`src/plugins/` + `components/plugin/`）
@@ -87,10 +91,11 @@ flowchart TB
 
 | 扩展点 | 注册（server / web register） | 前端消费位置 |
 |---|---|---|
-| **R1 页面 + 导航** | `host.ui.page({ path, label, icon, component, parent?, nav? })` | `plugins/pages.ts`：`refreshPluginPages()` 拉 `/api/extensions` 的 `pages`；`syncPluginRoutes()` 增量 `router.addRoute`；与内置路由冲突时退回 `/plugin-page/<key>/<pageId>`。`nav-tree.ts` 读同一份 `pages`（`parent` 只认路径字符串）。`PluginPageView.vue` 调 `mountPluginPage()` |
-| **R9 槽位** | `host.ui.slot(...)` 或 `host.session.surfaces.register(...)`（平台空间 `chat.sidebar.right`：平台渲染左侧 icon 列表 + sidebar 容器外框；插件空间 `<key>.<name>` 进 `/api/extensions` 的 `surfaces`，带服务端生成的 `url`） | `components/plugin/SlotHost.vue` 调 `mountSlot()`（支持 `onlyPluginId` + `onlySurfaceId`）；`ChatView.vue` 用 `listSidebarSurfaces()` 渲染 rail 入口与 sidebar 内容 |
-| **R10 工具卡** | `host.ui.toolCard({ tool, match?, mode, entry?/regions? })` | `components/chat/tool-blocks/pluginToolCards.ts`：`ruleFor()` 精确优先、其次最长前缀；`PluginToolCard.vue` / `PluginToolRegion.vue` 挂载组件 |
-| **R11 顶栏动作** | `host.ui.headerAction({ id, icon, title, component, order?, badge? })` | `plugins/headerActions.ts` + `AppShell.vue`：桌面平铺；紧凑端只留 `INLINE_ON_COMPACT=1` 个，其余与平台「架构图」进「更多」；主题切换常驻；`badge.endpoint` 每 60s 拉 `/api/p/<key><endpoint>` 取 `{count}`；面板单实例（点空白 / Esc / 再点关闭） |
+| **R1 页面 + 导航** | `host.ui.page({ path, label, icon, component?, parent?, nav?, directory? })` / `host.ui.directory({ path, label, icon?, order? })` | `plugins/pages.ts`：`refreshPluginPages()` 拉 `/api/extensions` 的 `pages`；`syncPluginRoutes()` 跳过 `directory` 节点、增量 `router.addRoute`；与内置路由冲突时退回 `/plugin-page/<key>/<pageId>`。`nav-tree.ts` 读同一份 `pages`（`parent` 只认路径字符串；目录节点 `directory:true` 渲染为分组，不渲染 router-link；二级项带 `icon`）。`PluginPageView.vue` 调 `mountPluginPage()`；页面可用 `.plugin-page-*` 基础 CSS 类 |
+| **R9 槽位** | `host.ui.slot(...)` 或 `host.session.surfaces.register(...)`（平台空间 `chat.sidebar.right` = rail + 容器外框；`chat.composer.left/right` = 输入区左右功能区；插件空间 `<key>.<name>` 进 `/api/extensions` 的 `surfaces` 带 `url`） | `components/plugin/SlotHost.vue` 调 `mountSlot()`；`ChatView.vue` 用 `listSidebarSurfaces()` 渲染 rail 入口与 sidebar 内容（只筛 `chat.sidebar.right`）；`InputBox.vue` 用 `SlotHost` 挂载 `chat.composer.left/right`（禁用态 / 移动端隐藏） |
+| **R10 工具卡** | `host.ui.toolCard({ tool, match?, mode, entry?/regions?, fold? })` | `components/chat/tool-blocks/pluginToolCards.ts`：`ruleFor()` 精确优先、其次最长前缀；`PluginToolCard.vue` / `PluginToolRegion.vue` 挂载组件；`ProcessGroup` 消费 `fold:'never'`，`processGroup.ts` 拆出过程组后由 `StandaloneToolBlock.vue` 独立渲染 |
+| **R12 消息渲染器** | `host.session.messageRenderers.register({ id, target: user-bubble\|user-images\|user-files\|system-event\|custom-message, entry, title?, match?, order?, activation? })`（或 `host.ui.messageRenderer`） | `plugins/messageRenderers.ts`：`refreshMessageRendererRules()`，`rendererFor(target, {customType})` 按 target/match/order/pluginId/id 选唯一规则；`PluginUserMessageBubble.vue` 统一挂载（按 target 构造 snapshot：user 气泡/部件、system-event、custom-message）；内置回退：默认 `.message-user-bubble` / `ImageGrid` / file cards、`SystemEventCard.vue`、`CustomMessageCard.vue` |
+| **R11 顶栏动作** | 管理页 global：`host.ui.headerAction(def)`；会话页 session：`host.session.headerActions.register(def)`（`ToolbarActionDefinition`：`kind: navigate\|panel\|modal\|command\|menu\|custom`、`path/component/items/order/compact/badge/activation`） | `plugins/headerActions.ts`（统一运行时：`executeToolbarAction` / `flattenToolbarActions` / `useActionBadges` / `installPanelDismiss` / overlay 单实例）+ `components/plugin/ToolbarActionButton.vue` + `ToolbarCustomItem.vue`（`kind:custom` 内联挂载；紧凑 overflow 点击打开 sheet）：`AppShell.vue` 渲染管理页动作；`ChatView.vue` 渲染会话动作（内置控件之后、`⋯` 之前；session host 带 `sessionId`）。`navigate` 共用 SPA 路由；`panel` 内联锚定 / overflow 或紧凑端转 sheet；`modal` 居中弹框；`command` 调入口 `run(host)`（异常 log + toast）；`menu` 一层下拉，overflow 中 items 平铺。紧凑端 `compact:'inline'` 最多 1 个，其余进「更多/⋯」。`badge.endpoint` 每 60s 拉 `/api/p/<key><endpoint>` 取 `{count}`；点空白 / Esc / 再点同一个关闭；DOM 浮层挂 `document.body`（完全 DOM 逃逸允许，插件负责清理） |
 | **插件事件** | worker/extension facet `bridge.emit(name, data)` → SSE `event: plugin`（仅下行） | `plugins/eventBus.ts`：`forwardPluginFrame()` 按 `pluginId + name` 分发；组件用 `host.data.subscribe()` 订阅。`host.data.emit()` 与 `POST /api/sessions/:id/plugins/emit` 已删除；浏览器→worker 走插件 HTTP（`host.api.*` → `/api/p/<key>/*`）→ server facet `host.sessions.call(sessionId, '<key>.<method>')` |
 
 **浏览器侧宿主对象（`PluginWebHost`，`plugins/host.ts#createPluginHost`）**：
@@ -100,20 +105,21 @@ flowchart TB
 - `api`：`get / post / put / del / blob`，自动拼前缀 `/api/p/<key>`
 - `ui`：`navigate(path)`（通过 `router-navigate.ts`，不暴露 router）、`sheet()`、`toast()`
 - `toolCard`：仅工具卡挂载点提供 `call` / `subscribe` / `shell`
+- `messageRenderer`：仅 R12 消息渲染器提供 `{ target, snapshot }`（user-*：`{ id, content, text, images, fileAttachments, timestamp? }`；system-event：`{ id, raw, attrs, kind?, source?, name?, fired?, run?, instruction?, data?, timestamp? }`；custom-message：`{ id, customType, content, text, details?, images, timestamp? }`）
 - `theme`：`get() / subscribe()`（基于 `html[data-theme]`）；CSS 变量清单由 `PLATFORM_THEME_VARS` 承诺
 - `log(level, message)`：带 pluginId 前缀写 console
 
 **加载与缓存**：
 
 - 组件地址由服务端给：`/plugins/<key>/web/<component>.js?v=<rev>`；`revs` 随 `/api/extensions` 与 `/api/sessions/:id/extensions` 返回，`plugin reload` / 重装 / 改 web 文件后 URL 变化，绕过浏览器 ESM 模块缓存。
-- 组件契约：原生 ESM，导出 `mount(el, host)`，可返回清理函数；平台保证卸载时调用清理函数、移除容器并做失败隔离（一个插件崩不白屏，区块内显示错误）。
+- 组件契约：原生 ESM，`panel/modal/page/slot/toolCard` 导出 `mount(el, host)`（可返回清理函数），`command` 动作入口导出 `run(host)`；平台保证卸载时调用清理函数、移除容器并做失败隔离（一个插件崩不白屏，区块内显示错误）。完全 DOM 逃逸允许，但插件负责清理自建节点/监听器/定时器与样式隔离（平台 DOM 不稳定）。
 - **插件空间槽位**由宿主插件自行装载组件：用 `/api/extensions` 返回项里的 `url` 动态 `import()`，`mount(el, host)` 的 `host` 形状由宿主插件定义（例如 IM 网关的 `im.channel.create` 传 `{ done, cancel, fail }`），平台不渲染也不规定内部 host 形状。
 
 ## 配置与资源管理
 
 - **Agent / Session / 模板资源区**：`builtinTools`（纯工具 + `codemode` / `tool_search`）、`mcp`（总开关 + 平台目录 server 勾选，`McpSelectionGroup.vue`；打开时自动补齐 `codemode` / `tool_search`，关闭不回滚）、`extensions`（pi 原生扩展白名单）、`plugins`（平台插件启用列表）、`skills`、`prompts`。三处共用 `constants/builtin-tools.ts` 与 `McpSelectionGroup.vue`。
 - **Agent 模板**（`views/templates/TemplatesView.vue`）：卡片网格 + 页内编辑；agent / session 编辑页的「从模板填充 / 存为模板」共用 `composables/useTemplates.ts`；模板是七字段快照（`systemPrompt` 不入模板）。
-- **平台插件页**（`views/config/PluginsView.vue`）：只读消费 `/api/plugins` 与 `/api/plugins/<key>/extensions`——facet 徽标与扩展点表只展示插件实际声明（磁盘有目录）的 facet，固定顺序 `web → server → worker → extension`；不展示 facet 开关列（旧 `switches` 仅为兼容空字段），也不提供整包启停 UI，不需要的插件直接移除；Server 运行期贡献（统一注册中心：页面/槽位/工具卡/顶栏动作/路由/反向方法、`actions`、`interop` topics/services、`rejected`）、静态信息（skills / 动作工具描述符）、worker/extension 声明（`describe()` 可选）与运行期查看提示（worker 侧采集不到，需实际运行后看会话信息/会话资源）；页面只读，安装/卸载走 CLI。
+- **平台插件页**（`views/config/PluginsView.vue`）：只读消费 `/api/plugins` 与 `/api/plugins/<key>/extensions`——facet 徽标与扩展点表只展示插件实际声明（磁盘有目录）的 facet，固定顺序 `web → server → worker → extension`；不展示 facet 开关列（旧 `switches` 仅为兼容空字段），也不提供整包启停 UI，不需要的插件直接移除；Server 运行期贡献（统一注册中心：页面/槽位/工具卡/global 顶栏动作/session 顶栏动作/路由/反向方法、`actions`、`interop` topics/services、`rejected`）、静态信息（skills / 动作工具描述符）、worker/extension 声明（`describe()` 可选）与运行期查看提示（worker 侧采集不到，需实际运行后看会话信息/会话资源）；贡献表展示每个会话级扩展点的生效时机徽标（「随会话启用」= `plugin` / 「全局生效」= `always`），并列出 R12 消息渲染器（target / title / entry）、工具卡 fold、R1 目录节点与插件页 `.plugin-page-*` 轻量基础样式；页面只读，安装/卸载走 CLI。
 - **pi 扩展页**（`views/config/ExtensionsConfig.vue`）：管理 pi 原生扩展（URL / 单文件 / zip 上传与卸载）。
 - **主题**：`useTheme` 维护 `light | dark`，同步 `html[data-theme]` 与 `meta theme-color`；插件暗色适配只认清单里的 CSS 变量。
 - **响应式**：768px / 1024px 两个断点，`useMediaQuery` 条件渲染（非纯 CSS 隐藏）；抽屉在桌面为侧栏、紧凑为 overlay；紧凑端配置导航用分段 chip，表格/编辑器切换单栏或只读布局。

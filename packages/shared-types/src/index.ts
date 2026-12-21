@@ -335,7 +335,7 @@ export interface RunRetryEndDTO {
 
 // ---------- Message ----------
 /** Matches pi SDK AgentMessage roles (user / assistant / toolResult) + 'error' for inline error items. */
-export type MessageRole = 'user' | 'assistant' | 'toolResult' | 'error';
+export type MessageRole = 'user' | 'assistant' | 'toolResult' | 'custom' | 'error';
 
 export interface ToolCallDTO {
   id: string;
@@ -373,6 +373,10 @@ export interface MessageDTO {
   /** Assistant-only: which model generated this. */
   model?: string;
   provider?: string;
+  /** custom messages (pi custom_message / custom role): extension-defined type + details. */
+  customType?: string;
+  display?: boolean;
+  details?: unknown;
   /** Assistant-only: why the turn ended. `'error'` = the provider call failed
    *  (pi also stores the reason text in `errorMessage`). */
   stopReason?: string;
@@ -442,6 +446,10 @@ export interface MessageDeltaDTO {
   model?: string;
   provider?: string;
   stopReason?: string;
+  /** custom messages (pi custom_message / custom role). */
+  customType?: string;
+  display?: boolean;
+  details?: unknown;
   /** Assistant-only: provider/API failure text, forwarded from
    *  `AssistantMessage.errorMessage` when `stopReason === 'error'`. */
   errorMessage?: string;

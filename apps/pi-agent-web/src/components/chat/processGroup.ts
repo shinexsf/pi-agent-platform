@@ -20,6 +20,7 @@
 
 import type { MessageDTO } from '@pi-agent-platform/shared-types'
 import type { ToolCall } from './tool-blocks/types'
+import { ruleFor } from './tool-blocks/pluginToolCards'
 
 export type ProcessBlock =
   | {
@@ -53,7 +54,16 @@ export interface MessageDisplayItem {
   contentOnly: boolean
 }
 
-export type DisplayItem = ProcessGroupItem | MessageDisplayItem
+/** 工具卡声明 `fold: 'never'` 时从过程组拆出、独立展示的单个工具块。 */
+export interface ToolDisplayItem {
+  kind: 'tool'
+  key: string
+  messageId: string
+  tc: ToolCall
+  streaming: boolean
+}
+
+export type DisplayItem = ProcessGroupItem | MessageDisplayItem | ToolDisplayItem
 
 export function buildDisplayItems(messages: MessageDTO[], sending: boolean): DisplayItem[] {
   const items: DisplayItem[] = []
@@ -95,6 +105,18 @@ export function buildDisplayItems(messages: MessageDTO[], sending: boolean): Dis
         })
       }
       for (const tc of msg.toolCalls ?? []) {
+        if (ruleFor(tc.name)?.fold === 'never') {
+          // 工具卡自身声明不折叠：先结束当前过程组，再把它独立展示。
+          flush(false)
+          items.push({
+            kind: 'tool',
+            key: `${msg.id}:tool:${tc.id}`,
+            messageId: msg.id,
+            tc,
+            streaming,
+          })
+          continue
+        }
         pending.push({
           key: `${msg.id}:tool:${tc.id}`,
           type: 'tool',

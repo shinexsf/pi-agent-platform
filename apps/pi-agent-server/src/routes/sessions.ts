@@ -363,6 +363,46 @@ export function createSessionsRouter(
               isError?: boolean;
             };
           };
+          if (entry.type === 'custom_message') {
+            const customEntry = entry as typeof entry & {
+              customType?: string;
+              content?: Array<{ type?: string; text?: string; data?: string; mimeType?: string }> | string;
+              display?: boolean;
+              details?: unknown;
+            };
+            if (customEntry.display === false) continue;
+            let content = '';
+            let images: Array<{ mimeType: string; data: string }> | undefined;
+            if (Array.isArray(customEntry.content)) {
+              for (const block of customEntry.content) {
+                if (block.type === 'text' && typeof block.text === 'string') content += block.text;
+                else if (block.type === 'image' && typeof block.data === 'string' && typeof block.mimeType === 'string') {
+                  images = images ?? [];
+                  images.push({ mimeType: block.mimeType, data: block.data });
+                }
+              }
+            } else if (typeof customEntry.content === 'string') {
+              content = customEntry.content;
+            }
+            let ts = 0;
+            if (typeof entry.timestamp === 'number') ts = entry.timestamp;
+            else if (typeof entry.timestamp === 'string') {
+              const parsed = Date.parse(entry.timestamp);
+              if (!Number.isNaN(parsed)) ts = parsed;
+            }
+            messages.push({
+              id: entry.id ?? `msg-${messages.length}`,
+              parentId: entry.parentId ?? undefined,
+              role: 'custom' as never,
+              content,
+              customType: customEntry.customType ?? 'custom',
+              display: true,
+              details: customEntry.details,
+              ...(images ? { images } : {}),
+              timestamp: ts,
+            } as never);
+            continue;
+          }
           if (entry.type !== 'message' || !entry.message) continue;
 
           const msg = entry.message;

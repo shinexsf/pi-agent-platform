@@ -3,6 +3,7 @@ import { computed, ref, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import type { MessageDTO } from '@pi-agent-platform/shared-types'
 import MessageItem from './MessageItem.vue'
 import ProcessGroup from './ProcessGroup.vue'
+import StandaloneToolBlock from './StandaloneToolBlock.vue'
 import TypingIndicator from './TypingIndicator.vue'
 import { buildDisplayItems } from './processGroup'
 
@@ -18,6 +19,8 @@ const props = defineProps<{
   retrying?: { attempt: number; maxAttempts: number; delayMs: number; errorMessage?: string } | null
   /** 流式中 / 正在回退时禁用「回到这里」（pi 在跑一轮时拒绝导航）。 */
   rewindDisabled?: boolean
+  /** 当前会话 id（传给 R12 消息渲染器）。 */
+  sessionId?: string
 }>()
 
 const emit = defineEmits<{
@@ -265,12 +268,19 @@ watch(
             v-if="item.kind === 'process'"
             :blocks="item.blocks"
             :live="item.live"
+            :session-id="sessionId"
+          />
+          <StandaloneToolBlock
+            v-else-if="item.kind === 'tool'"
+            :block="item"
+            :session-id="sessionId"
           />
           <MessageItem
             v-else
             :message="item.message"
             :content-only="item.contentOnly"
             :agent-id="agentId"
+            :session-id="sessionId"
             :file-attachments="fileAttachmentsByMsg?.get(item.message.id)"
             @retry="(text: string, agentId: string) => emit('retry', text, agentId)"
             @retry-last="retryLast"

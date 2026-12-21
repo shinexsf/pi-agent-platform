@@ -30,18 +30,28 @@ import type {
 } from '@pi-agent-platform/shared-types';
 
 import type {
-  HeaderActionDefinition,
+  ToolbarActionDefinition,
   MenuRegistration,
   PageRegistration,
   PluginExtensions,
   PluginFacetName,
+  MessageRendererRegistration,
   PluginStatus,
   SurfaceRegistration,
   ToolCardRegistration,
   WorkerFacetDescribe,
   ExtensionFacetDescribe,
 } from '@shinexsf/pi-plugin-types';
-export type { HeaderActionDefinition } from '@shinexsf/pi-plugin-types';
+export type {
+  ToolbarActionDefinition,
+  ToolbarActionItem,
+  ToolbarActionItemKind,
+  ToolbarActionKind,
+  ToolbarActionCompact,
+  ExtensionActivation,
+  MessageRendererRegistration,
+  MessageRendererTarget,
+} from '@shinexsf/pi-plugin-types';
 
 export type { SurfaceRegistration } from '@shinexsf/pi-plugin-types';
 
@@ -424,8 +434,8 @@ export interface RegistrySurfaceDTO {
   url: string;
 }
 
-/** 顶栏动作（R11，带来源插件）。 */
-export interface RegistryHeaderActionDTO extends HeaderActionDefinition {
+/** 顶栏动作（R11，带来源插件；管理页 global 与 `/api/extensions` 用）。 */
+export interface RegistryToolbarActionDTO extends ToolbarActionDefinition {
   pluginId: string;
   key: string;
 }
@@ -433,8 +443,8 @@ export interface RegistryHeaderActionDTO extends HeaderActionDefinition {
 export interface GlobalExtensionsResponse {
   /** 合一列表：`pages` 已带导航字段（有 `label` 才进导航）。 */
   pages: RegistryPageDTO[];
-  /** 顶栏图标按钮区（平铺 / 移动端收起由前端决定）。 */
-  headerActions: RegistryHeaderActionDTO[];
+  /** 管理页顶栏动作区（平铺 / 紧凑收起 / overflow 由宿主统一渲染）。 */
+  headerActions: RegistryToolbarActionDTO[];
   /**
    * 插件空间槽位（`<key>.<name>`）：由**宿主插件自己**装载（平台不渲染）。
    * 例：IM 页消费 `im.channel.create` 来渲染各渠道的新增连接弹窗。
@@ -556,6 +566,10 @@ export interface PluginActionsResponse {
 export interface SessionExtensionsResponse {
   surfaces: WithPlugin<SurfaceRegistration>[];
   toolCards: WithPlugin<ToolCardRegistration>[];
+  /** 会话页顶栏动作（按会话启用列表 + activation 过滤）。 */
+  headerActions: WithPlugin<ToolbarActionDefinition>[];
+  /** 会话页消息渲染器替换（按会话启用列表 + activation 过滤）。 */
+  messageRenderers: WithPlugin<MessageRendererRegistration>[];
   /** 被闸门拦下的插件及原因（插件 id → 原因）。 */
   disabled: Record<string, string>;
   disabledByFlag: boolean;

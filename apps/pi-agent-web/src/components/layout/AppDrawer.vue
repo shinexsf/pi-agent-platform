@@ -36,6 +36,7 @@ function childrenOf(node: NavNode): NavNode['children'] {
 
 
 function isNodeActive(node: NavNode): boolean {
+  if (node.directory) return node.children.some((leaf) => isLeafActive(leaf.path));
   return isWithin(route.path, node.path);
 }
 
@@ -96,7 +97,17 @@ onBeforeUnmount(() => {
     >
       <nav class="drawer-nav">
         <template v-for="node in visibleNodes" :key="node.path">
+          <div
+            v-if="node.directory"
+            class="drawer-item drawer-item--top drawer-item--directory"
+            :class="{ 'is-active': isNodeActive(node) }"
+            :title="node.label"
+          >
+            <AppIcon :name="node.icon ?? 'folder'" :size="17" />
+            <span class="drawer-item-label">{{ node.label }}</span>
+          </div>
           <router-link
+            v-else
             class="drawer-item drawer-item--top"
             :class="{ 'is-active': isNodeActive(node) }"
             :to="node.path"
@@ -118,6 +129,7 @@ onBeforeUnmount(() => {
               :aria-current="isLeafActive(leaf.path) ? 'page' : undefined"
               @click="close"
             >
+              <AppIcon v-if="leaf.icon" :name="leaf.icon" :size="14" />
               <span class="drawer-item-label">{{ leaf.label }}</span>
             </router-link>
           </template>
@@ -202,6 +214,20 @@ onBeforeUnmount(() => {
   padding: 6px 12px;
   font-size: 0.78rem;
   font-weight: 550;
+}
+
+.drawer-item--directory {
+  cursor: default;
+  color: var(--text-tertiary);
+  font-size: 0.74rem;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  margin-top: 6px;
+}
+.drawer-item--directory:hover {
+  background: transparent;
+  color: var(--text-tertiary);
 }
 
 .drawer-item-label {

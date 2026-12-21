@@ -1224,3 +1224,261 @@ textarea.control {
     animation-iteration-count: infinite !important;
   }
 }
+
+/* ── 顶栏动作浮层（Phase 2，统一 action runtime）──────────────────────────── */
+.plugin-action-panel {
+  position: fixed;
+  z-index: 90;
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 10px 28px rgb(0 0 0 / 0.14);
+}
+
+.plugin-action-panel--error {
+  color: var(--danger);
+  font-size: 13px;
+}
+
+.plugin-action-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+}
+
+.plugin-action-sheet-overlay {
+  align-items: flex-end;
+  justify-content: center;
+  background: rgb(0 0 0 / 0.28);
+}
+
+.plugin-action-sheet {
+  display: flex;
+  flex-direction: column;
+  width: min(560px, 100%);
+  max-height: 78vh;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-bottom: 0;
+  border-radius: 14px 14px 0 0;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 -8px 30px rgb(0 0 0 / 0.18);
+}
+
+.plugin-action-modal-overlay {
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgb(0 0 0 / 0.35);
+}
+
+.plugin-action-modal {
+  display: flex;
+  flex-direction: column;
+  width: min(620px, 100%);
+  max-height: 84vh;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 18px 48px rgb(0 0 0 / 0.24);
+}
+
+.plugin-action-shell-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.plugin-action-shell-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.plugin-action-shell-close:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.plugin-action-shell-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 14px;
+}
+
+
+/* ── 插件 toast（统一顶部居中，不遮挡底部输入区）────────────────────────────── */
+.plugin-toast-host {
+  position: fixed;
+  top: 64px;
+  left: 50%;
+  z-index: 200;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100vw - 24px);
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.plugin-toast {
+  max-width: min(560px, calc(100vw - 24px));
+  padding: 9px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-raised, var(--surface));
+  color: var(--text);
+  box-shadow: 0 10px 28px rgb(0 0 0 / 0.16);
+  font-size: 13px;
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.plugin-toast--success {
+  border-color: var(--success, #10b981);
+}
+
+.plugin-toast--error {
+  border-color: var(--danger, #ef4444);
+  color: var(--danger, #ef4444);
+}
+
+
+/* ── 插件页面轻量基础样式（R1 页面可用；class 约定见 plugin-authoring skill） ── */
+.plugin-page .plugin-page-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+
+.plugin-page .plugin-page-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 650;
+  color: var(--text);
+}
+
+.plugin-page .plugin-page-subtitle {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.plugin-page .plugin-page-section {
+  margin-bottom: 16px;
+}
+
+.plugin-page .plugin-page-section-title {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--text);
+}
+
+.plugin-page .plugin-page-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  padding: 12px 14px;
+  color: var(--text);
+}
+
+.plugin-page .plugin-page-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.plugin-page .plugin-page-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.plugin-page .plugin-page-empty {
+  border: 1px dashed var(--border-strong);
+  border-radius: 10px;
+  padding: 22px 16px;
+  text-align: center;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.plugin-page .plugin-page-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 5px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  cursor: pointer;
+  transition: background-color 0.15s, border-color 0.15s;
+}
+
+.plugin-page .plugin-page-btn:hover {
+  background: var(--surface-hover);
+  border-color: var(--accent);
+}
+
+.plugin-page .plugin-page-btn--primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.plugin-page .plugin-page-btn--primary:hover {
+  background: var(--accent-hover);
+}
+
+.plugin-page .plugin-page-input {
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.plugin-page .plugin-page-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.plugin-page .plugin-page-muted {
+  color: var(--text-secondary);
+  font-size: 12px;
+}

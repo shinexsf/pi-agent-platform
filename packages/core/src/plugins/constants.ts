@@ -18,11 +18,11 @@ export const PLUGIN_FACET_NAMES = ['server', 'worker', 'extension', 'web'] as co
 /**
  * **平台空间**的槽位名：平台自己渲染 chrome 的挂载点。
  *
- * 一个槽位 = 一个完整布局容器入口：`chat.sidebar.right` 是会话页右侧 sidebar
- * 容器（平台渲染左侧 icon 列表 + 容器外框，插件只挂内容）。平台空间是**闭合枚举**
- * —— 加一个要改平台 UI 并发版。
+ * `chat.sidebar.right` 是会话页右侧 sidebar 容器（平台渲染左侧 icon 列表 + 容器外框）；
+ * `chat.composer.left` / `chat.composer.right` 是输入区左/右功能区（按 order 线性挂载）。
+ * 平台空间是**闭合枚举** —— 加一个要改平台 UI 并发版。
  */
-export const PLATFORM_SLOT_NAMES = ['chat.sidebar.right'] as const;
+export const PLATFORM_SLOT_NAMES = ['chat.sidebar.right', 'chat.composer.left', 'chat.composer.right'] as const;
 
 /** 兼容旧名（会话级 surfaces 仍按这个清单过滤）。 */
 export const PLUGIN_SLOT_NAMES = PLATFORM_SLOT_NAMES;

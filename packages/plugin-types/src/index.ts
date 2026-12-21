@@ -50,10 +50,11 @@ export type PluginStatus = 'active' | 'degraded' | 'disabled' | 'pending' | 'orp
 /**
  * **平台空间**的槽位名：平台自己渲染 chrome 的挂载点（闭合枚举）。
  *
- * - `chat.sidebar.right` —— 会话页右侧 sidebar 布局容器：
- *   声明一次，宿主渲染左侧 icon 列表入口 + 容器外框，插件内容按 `entry` 挂载。
+ * - `chat.sidebar.right` —— 会话页右侧 sidebar 布局容器（rail 入口 + 面板容器）
+ * - `chat.composer.left` / `chat.composer.right` —— 输入区左侧功能区（向右扩展）/
+ *   右侧功能区（向左扩展）；平台按 order 线性挂载，宿主控制禁用态与移动端隐藏
  */
-export type PlatformSlotName = 'chat.sidebar.right';
+export type PlatformSlotName = 'chat.sidebar.right' | 'chat.composer.left' | 'chat.composer.right';
 
 /**
  * 槽位名两空间：
@@ -152,6 +153,13 @@ export interface ResolvedPlugin {
   skillPaths?: string[];
 }
 
+/**
+ * 会话作用域 UI 扩展点的生效时机：
+ * - `plugin`（默认）：仅当插件在该会话 / agent 的启用列表里时挂载
+ * - `always`：跳过会话启用列表，所有会话都挂载（仍受平台 registry `enabled:false` 总闸约束）
+ */
+export type ExtensionActivation = 'plugin' | 'always';
+
 /** 插件向宿主注册的 UI 槽位（= 一个完整界面入口：按钮 + 打开后的内容）。 */
 export interface SurfaceRegistration {
   /** 槽位标识，同槽位内唯一；重复注册后者被拒绝。 */
@@ -164,6 +172,8 @@ export interface SurfaceRegistration {
   icon?: string;
   /** 同一槽位内的排序，小者靠前。 */
   order?: number;
+  /** 生效时机（仅平台空间 / 会话作用域槽位有效；缺省 `plugin`）。 */
+  activation?: ExtensionActivation;
   /**
    * 作用域（内核记账用，插件不用填）：
    * - `session` 平台空间槽位（平台渲染 chrome，进会话扩展点）
@@ -189,11 +199,13 @@ export type PluginMenuParent = 'config';
 
 /** 页面挂载的父路径（`/im` 这类）；页面 DTO 原样透传给浏览器。 */
 
-/** 插件页面：菜单点击后渲染的内容。 */
+/** 插件页面：菜单点击后渲染的内容；`directory: true` 时是纯目录节点（无路由/无组件）。 */
 export interface PageRegistration {
   id: string;
-  /** 浏览器入口文件名（不含 `.js`），对应 `web/<entry>.js`。 */
+  /** 浏览器入口文件名（不含 `.js`），对应 `web/<entry>.js`；纯目录节点为空串。 */
   entry: string;
+  /** true = 纯目录一级节点（只有导航分组，不登记路由、不挂组件）。 */
+  directory?: boolean;
   /**
    * 页面自己的 URL 路径（`ui.page` 会填）。旧式插件没有，前端退回
    * `/plugin-page/<key>/<pageId>` —— 两条路由都由前端登记。
@@ -260,6 +272,34 @@ export type ToolCardMode = 'replace' | 'regions';
 /** 工具卡片可被替换的区域。 */
 export type ToolCardRegion = 'header' | 'body' | 'footer';
 
+/**
+ * 消息渲染器目标（R12，session scope）：
+ * - `user-bubble`：替换普通用户消息气泡主体（默认蓝色气泡保持不变）
+ * - `user-images`：替换用户消息气泡内的图片区域（默认内置 ImageGrid）
+ * - `user-files`：替换用户消息气泡内的非图片附件区域（默认内置 file cards）
+ * - `system-event`：替换 `<system-event>` 信封卡片（默认内置 SystemEventCard）
+ * - `custom-message`：替换 pi custom_message / custom message 渲染（配合 `match` 按 customType 匹配；默认内置 CustomMessageCard）
+ */
+export type MessageRendererTarget = 'user-bubble' | 'user-images' | 'user-files' | 'system-event' | 'custom-message';
+
+/** 插件对某类消息渲染的替换声明（session scope）。 */
+export interface MessageRendererRegistration {
+  /** 同一插件内唯一。 */
+  id: string;
+  /** 渲染目标；当前仅 `user-bubble`。 */
+  target: MessageRendererTarget;
+  /** 浏览器入口文件名（不含 `.js`），对应 `web/<entry>.js`；导出 `mount(el, host)`。 */
+  entry: string;
+  /** 展示名（插件详情页用）；缺省 id。 */
+  title?: string;
+  /** 匹配条件（仅 `custom-message` 使用：精确 customType 或 `*`；缺省等同 `*`）。 */
+  match?: string;
+  /** 同一 target 多插件注册时按 order 小者优先（再按 pluginId / id 稳定排序）。 */
+  order?: number;
+  /** 生效时机（缺省 `plugin`）。 */
+  activation?: ExtensionActivation;
+}
+
 /** 插件对工具卡片的接管声明。 */
 export interface ToolCardRegistration {
   /** 工具名；`match: 'prefix'` 时可写 `mcp__xx__` 这类前缀。 */
@@ -270,11 +310,15 @@ export interface ToolCardRegistration {
   entry?: string;
   /** `mode: 'regions'` 必填：区域 → 入口文件。 */
   regions?: Partial<Record<ToolCardRegion, string>>;
+  /** 折叠例外：`'never'` 时 processGroup 把该工具块拆出过程组独立展示；默认不设（可折叠）。 */
+  fold?: 'never';
+  /** 生效时机（缺省 `plugin`）。 */
+  activation?: ExtensionActivation;
 }
 
 /** 被拒绝的注册项（绝不静默丢弃）。 */
 export interface RejectedRegistration {
-  kind: 'menu' | 'page' | 'route' | 'surface' | 'toolCard' | 'method' | 'headerAction';
+  kind: 'menu' | 'page' | 'route' | 'surface' | 'toolCard' | 'messageRenderer' | 'method' | 'headerAction' | 'sessionHeaderAction';
   /** 被拒项的自报标识（可能重复，故意的）。 */
   id: string;
   reason: string;
@@ -284,12 +328,16 @@ export interface RejectedRegistration {
 export interface PluginExtensions {
   menus: MenuRegistration[];
   pages: PageRegistration[];
-  /** R11 顶栏动作（全局 chrome，与会话无关）。 */
-  headerActions: HeaderActionDefinition[];
+  /** R11 顶栏动作（管理页 global chrome，与会话无关）。 */
+  headerActions: ToolbarActionDefinition[];
+  /** R11 会话页顶栏动作（session scope，按会话启用列表 + activation 过滤）。 */
+  sessionHeaderActions: ToolbarActionDefinition[];
   /** handler 不序列化，只暴露 method/path。 */
   routes: Array<{ method: RouteRegistration['method']; path: string }>;
   surfaces: SurfaceRegistration[];
   toolCards: ToolCardRegistration[];
+  /** R12 消息渲染器替换（session scope）。 */
+  messageRenderers: MessageRendererRegistration[];
   rejected: RejectedRegistration[];
   /** `register()` / `init()` 抛错或超时时的说明。 */
   registerError?: string;
@@ -298,7 +346,7 @@ export interface PluginExtensions {
 /**
  * 注册入口的宿主接口。
  *
- * - `register(host)` 用 `global.{menus,pages}` 与 `session.{surfaces,toolCards}`
+ * - `register(host)` 用 `global.{menus,pages}` 与 `session.{surfaces,toolCards,headerActions,messageRenderers}`
  * - `init(host)` 用 `global.routes`
  * 两组命名空间是硬边界：`global` 下的东西与会话无关，`session` 下的只对会话有意义。
  */
@@ -314,6 +362,8 @@ export interface PluginRegistrationHost {
   readonly session: {
     surfaces: { register(def: SurfaceRegistration): void };
     toolCards: { register(def: ToolCardRegistration): void };
+    headerActions: { register(def: ToolbarActionDefinition): void };
+    messageRenderers: { register(def: MessageRendererRegistration): void };
   };
   log(level: 'debug' | 'info' | 'warn' | 'error', message: string, extra?: Record<string, unknown>): void;
 }
@@ -572,45 +622,76 @@ export interface PluginBusApi {
   }>;
 }
 
-/**
- * R11 顶栏动作（图标按钮区）。
- *
- * 形状与页面/槽位一致：**地址 + 组件** —— 点开后在顶栏下方展开一个面板，
- * 面板内容就是 `web/<component>.js` 的 `mount(el, host)`。
- *
- * 为什么不是"又一个页面"：顶栏是**全局 chrome**，用户期望点图标就地展开，
- * 而不是跳走再回来。需要整页时用 `ui.page`（同时给导航项）。
- */
-export interface HeaderActionDefinition {
-  /** 同一插件内唯一。 */
+/** 顶栏动作类型（管理页 global + 会话页 session 共用）。 */
+export type ToolbarActionKind = 'navigate' | 'panel' | 'modal' | 'command' | 'menu' | 'custom';
+
+/** `menu` 的子项只能是可执行动作，不能嵌套 menu。 */
+export type ToolbarActionItemKind = Exclude<ToolbarActionKind, 'menu'>;
+
+/** 紧凑端（移动/窄屏）折叠策略：inline 最多 1 个，menu 进 `⋯`，hide 不渲染。 */
+export type ToolbarActionCompact = 'inline' | 'menu' | 'hide';
+
+/** 菜单项（一层，不允许嵌套 menu）。 */
+export interface ToolbarActionItem {
+  /** 同一菜单内唯一。 */
   id: string;
-  /** 图标标识（`AppIcon` 的名字，如 `bell`）。 */
-  icon: string;
-  /** 悬停提示 / 无障碍标签。 */
   title: string;
-  /** 浏览器组件名，对应 `web/<component>.js`。 */
-  component: string;
+  icon?: string;
+  kind: ToolbarActionItemKind;
+  /** navigate 必填（仅管理页 global；session 不允许 navigate）。 */
+  path?: string;
+  /** panel / modal / command 必填，对应 `web/<component>.js`。 */
+  component?: string;
+}
+
+/**
+ * R11 顶栏动作（管理页 global；会话页用 `host.session.headerActions.register`）。
+ *
+ * - `navigate`: 跳路由（`path` 必填；仅 global）
+ * - `panel`: 顶栏下方锚定面板（overflow/紧凑端退化为 sheet），组件 `mount(el, host)`
+ * - `modal`: 居中弹框（标题壳 + 关闭），组件 `mount(el, host)`
+ * - `command`: 纯点击，组件入口导出 `run(host)`；宿主 catch 异常并 toast
+ * - `menu`: 宿主渲染一层下拉菜单，`items` 为 navigate/panel/modal/command
+ * - `custom`: 任意内联组件，入口导出 `mount(el, host)` 挂到顶栏；紧凑端溢出时打开 sheet（`compact:'hide'` 则隐藏）
+ */
+export interface ToolbarActionDefinition {
+  /** 同一作用域内同一插件唯一。 */
+  id: string;
+  /** 悬停提示 / 无障碍标签 / 无图标时的文字按钮。 */
+  title: string;
+  /** 图标标识（`AppIcon` 的名字）；省略时宿主渲染文字按钮。 */
+  icon?: string;
+  kind: ToolbarActionKind;
+  /** navigate 必填，以 `/` 开头；其他 kind 不可给。 */
+  path?: string;
+  /** panel / modal / command / custom 必填，对应 `web/<component>.js`。 */
+  component?: string;
+  /** menu 必填：一层子项，不允许嵌套 menu。 */
+  items?: ToolbarActionItem[];
   /** 排序，小者靠前；缺省按注册顺序。 */
   order?: number;
-  /**
-   * 角标来源（可选）：浏览器定期 `GET /api/p/<key><endpoint>` 取 `{ count }`。
-   *
-   * 为什么用端点而不是回调：角标要在**面板打开之前**就显示，而注册发生在 server 侧
-   * （拿不到浏览器里的实时状态）。给一个只读端点是最小契约。
-   */
+  /** 紧凑端策略；缺省 `menu`。 */
+  compact?: ToolbarActionCompact;
+  /** 角标来源：浏览器定期 `GET /api/p/<key><endpoint>` 取 `{ count }`。 */
   badge?: { endpoint: string };
+  /** 生效时机（仅 session 注册有效；缺省 `plugin`）。 */
+  activation?: ExtensionActivation;
 }
 
 /** UI 注册面（server 侧执行，浏览器侧消费）。 */
 export interface PluginUiApi {
   /** R1 整页：一次注册同时产生菜单与路由。 */
   page(def: PageDefinition): Disposer;
-  /** R11 顶栏动作：图标按钮 + 点开后的面板（平铺 / 移动端收起由宿主决定）。 */
-  headerAction(def: HeaderActionDefinition): Disposer;
+  /** R11 管理页顶栏动作（global；平铺 / 紧凑折叠由宿主决定）。 */
+  headerAction(def: ToolbarActionDefinition): Disposer;
   /** R9 局部挂载点：把组件塞进平台已定义的槽位。 */
   slot(def: SlotDefinition): Disposer;
   /** R10 工具卡接管。 */
   toolCard(def: ToolCardRegistration): Disposer;
+  /** R12 消息渲染器替换（session scope：user-bubble / user-images / user-files / system-event / custom-message）。 */
+  messageRenderer(def: MessageRendererRegistration): Disposer;
+  /** 纯目录一级节点（无路由/组件；子页用 `parent: path` 挂到它下面）。 */
+  directory(def: DirectoryDefinition): Disposer;
 }
 
 /** HTTP 注册面（挂在 `/api/p/<key>/` 下，由唯一分发器承载）。 */
@@ -842,9 +923,18 @@ export interface PluginServerHost extends PluginHost {
 }
 
 
-/** R1 整页声明：菜单由路由推出。 */
+/** 纯目录一级节点声明（无路由/无组件；path 只作为子页 `parent` 挂载键）。 */
+export interface DirectoryDefinition {
+  /** 分组路径键（以 `/` 开头），如 `/tools`；本身不登记路由。 */
+  path: string;
+  label: string;
+  icon?: string;
+  order?: number;
+}
+
+/** R1 整页声明：菜单由路由推出（`directory: true` 时为纯目录节点）。 */
 export interface PageDefinition {
-  /** 路由路径，以 `/` 开头。 */
+  /** 路由路径（或目录分组键），以 `/` 开头。 */
   path: string;
   label: string;
   icon?: string;
@@ -857,8 +947,10 @@ export interface PageDefinition {
    * 不静默隐藏入口。不引入"菜单槽"这类第二层概念。
    */
   parent?: string;
-  /** 浏览器组件名，对应 `web/<component>.js` 的 `mount`。 */
-  component: string;
+  /** 浏览器组件名，对应 `web/<component>.js` 的 `mount`；directory 节点可省略。 */
+  component?: string;
+  /** true = 纯目录一级节点（无路由/无组件；`component` 可省略）。 */
+  directory?: boolean;
   /**
    * 是否进导航（默认 `true`）。
    *
@@ -878,6 +970,8 @@ export interface SlotDefinition {
   icon?: string;
   order?: number;
   component: string;
+  /** 生效时机（仅平台空间 / 会话作用域槽位有效；缺省 `plugin`）。 */
+  activation?: ExtensionActivation;
 }
 
 /** pi 原生扩展的 API 形状由 pi 提供；平台不重新声明它，避免版本漂移。 */

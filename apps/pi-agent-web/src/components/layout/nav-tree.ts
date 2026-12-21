@@ -23,6 +23,7 @@ export const MAX_VISIBLE_SECONDARY = 4;
 export interface NavLeaf {
   path: string;
   label: string;
+  icon?: string;
 }
 
 export interface NavNode {
@@ -31,8 +32,23 @@ export interface NavNode {
   icon?: string;
   order: number;
   mobileHidden: boolean;
+  /** true = 纯目录一级节点（无路由；AppDrawer 渲染为分组，不渲染 router-link）。 */
+  directory?: boolean;
   children: NavLeaf[];
 }
+
+/** 配置 section 的 AppIcon 名称映射（sections.ts 里的 emoji 只用于配置页分段控件）。 */
+const CONFIG_SECTION_ICONS: Record<string, string> = {
+  models: 'model',
+  settings: 'settings',
+  mcp: 'tools',
+  skills: 'templates',
+  prompts: 'code',
+  plugins: 'architecture',
+  extensions: 'code',
+  templates: 'templates',
+  logs: 'clock',
+};
 
 interface NavMeta {
   navLabel?: unknown;
@@ -78,11 +94,16 @@ export function useNavTree(): {
       const builtin = CONFIG_SECTIONS.map((section) => ({
         path: `/config/${section.id}`,
         label: section.label,
+        icon: CONFIG_SECTION_ICONS[section.id] ?? 'folder',
       }));
       // 插件可以向 config 下挂二级项（`parent: 'config'`），拼在内置项之后。
       const pluginItems = navPages()
-        .filter((page) => page.parent === 'config')
-        .map((page) => ({ path: pluginPagePath(page), label: page.label as string }));
+        .filter((page) => page.parent === 'config' && !page.directory)
+        .map((page) => ({
+          path: pluginPagePath(page),
+          label: page.label as string,
+          ...(page.icon ? { icon: page.icon } : {}),
+        }));
       return [...builtin, ...pluginItems];
     }
     return [];
@@ -96,8 +117,12 @@ export function useNavTree(): {
    */
   function pluginChildrenFor(path: string): NavLeaf[] {
     return navPages()
-      .filter((page) => page.parent === path)
-      .map((page) => ({ path: pluginPagePath(page), label: page.label as string }));
+      .filter((page) => page.parent === path && !page.directory)
+      .map((page) => ({
+        path: pluginPagePath(page),
+        label: page.label as string,
+        ...(page.icon ? { icon: page.icon } : {}),
+      }));
   }
 
   const nodes = computed<NavNode[]>(() => {
@@ -144,6 +169,7 @@ export function useNavTree(): {
         // 插件项缺省排在内置项之后，但仍低于 200（留给未来的系统项）
         order: typeof page.order === 'number' ? 200 + page.order : 300,
         mobileHidden: false,
+        ...(page.directory ? { directory: true } : {}),
         children: pluginChildrenFor(path),
       });
     }

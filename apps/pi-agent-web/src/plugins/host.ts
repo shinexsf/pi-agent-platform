@@ -15,13 +15,19 @@ import type {
   SessionExtensionsResponse,
   WithPlugin,
 } from '@pi-agent-platform/api-types'
-import type { MenuRegistration, PageRegistration, SurfaceRegistration, ToolCardRegistration } from '@shinexsf/pi-plugin-types'
-import type { PluginWebHost, ToolCallSnapshot } from '@shinexsf/pi-plugin-types/web'
+import type { MenuRegistration, MessageRendererRegistration, PageRegistration, SurfaceRegistration, ToolbarActionDefinition, ToolCardRegistration } from '@shinexsf/pi-plugin-types'
+import type { PluginMessageRendererContext, PluginWebHost, ToolCallSnapshot } from '@shinexsf/pi-plugin-types/web'
 import { dispatchPluginEvent, onPluginEvent } from './eventBus'
 
-/** 插件 web 入口导出的契约。 */
+/** 插件 web 入口导出的契约（panel / modal / page / slot / toolCard 用 mount）。 */
 export interface PluginWebModule {
   mount(container: HTMLElement, host: PluginWebHost): void | (() => void)
+}
+
+/** 顶栏动作 / command 入口：mount（panel/modal）或 run(host)（command）。 */
+export interface PluginWebActionModule {
+  mount?(container: HTMLElement, host: PluginWebHost): void | (() => void)
+  run?(host: PluginWebHost): unknown
 }
 
 // ---------- 注册表拉取 ----------
@@ -36,6 +42,8 @@ const EMPTY_GLOBAL: GlobalExtensionsResponse = {
 const EMPTY_SESSION: SessionExtensionsResponse = {
   surfaces: [],
   toolCards: [],
+  headerActions: [],
+  messageRenderers: [],
   disabled: {},
   disabledByFlag: false,
 }
@@ -126,6 +134,8 @@ export interface MountHostOptions {
   pluginId: string
   key: string
   sessionId?: string
+  /** 消息渲染器上下文（只有 messageRenderer 挂载点才传）。 */
+  messageRenderer?: PluginWebHost['messageRenderer']
   /** 工具卡片上下文（只有卡片挂载点才传）。 */
   toolCard?: {
     snapshot: ToolCallSnapshot
@@ -138,13 +148,23 @@ function resolveTheme(): 'light' | 'dark' {
   return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'
 }
 
-/** 极简 toast（不引第三方，样式走 CSS 变量）。 */
+/** 极简 toast（不引第三方，样式走 CSS 变量；统一挂顶部居中容器，避免压住底部输入区）。 */
 function showToast(message: string, kind: 'info' | 'success' | 'error' = 'info'): void {
+  let host = document.getElementById('plugin-toast-host')
+  if (!host) {
+    host = document.createElement('div')
+    host.id = 'plugin-toast-host'
+    host.className = 'plugin-toast-host'
+    document.body.appendChild(host)
+  }
   const el = document.createElement('div')
   el.className = `plugin-toast plugin-toast--${kind}`
   el.textContent = message
-  document.body.appendChild(el)
-  setTimeout(() => el.remove(), 2600)
+  host.appendChild(el)
+  setTimeout(() => {
+    el.remove()
+    if (host && host.childElementCount === 0) host.remove()
+  }, 2600)
 }
 
 /** 底部抽屉：移动端友好；返回关闭函数。 */
@@ -236,6 +256,7 @@ export function createPluginHost(options: MountHostOptions): PluginWebHost {
       sheet: showSheet,
       toast: showToast,
     },
+    messageRenderer: options.messageRenderer,
     toolCard: options.toolCard
       ? {
           call: options.toolCard.snapshot,
@@ -260,10 +281,33 @@ export function createPluginHost(options: MountHostOptions): PluginWebHost {
 
 // ---------- 挂载 ----------
 
+export async function importPluginActionModule(
+  pluginId: string,
+  key: string,
+  entry: string,
+): Promise<PluginWebActionModule> {
+  return (await import(/* @vite-ignore */ webEntryUrl(pluginId, key, entry))) as PluginWebActionModule
+}
+
 export async function importPluginModule(pluginId: string, key: string, entry: string): Promise<PluginWebModule> {
-  const mod = (await import(/* @vite-ignore */ webEntryUrl(pluginId, key, entry))) as PluginWebModule
+  const mod = await importPluginActionModule(pluginId, key, entry)
   if (typeof mod.mount !== 'function') throw new Error('web 入口未导出 mount()')
-  return mod
+  return { mount: mod.mount }
+}
+
+/**
+ * `kind: 'command'` 的调用入口：动态 import web 入口并执行 `run(host)`。
+ * 抛错由调用方 catch / log / toast；宿主不关心长期任务生命周期。
+ */
+export async function runPluginCommand(
+  pluginId: string,
+  key: string,
+  component: string,
+  sessionId?: string,
+): Promise<void> {
+  const mod = await importPluginActionModule(pluginId, key, component)
+  if (typeof mod.run !== 'function') throw new Error(`web/${component}.js 未导出 run(host)`)
+  await mod.run(createPluginHost({ pluginId, key, sessionId }))
 }
 
 function createHostElement(pluginId: string, kind: string, target: string): HTMLDivElement {
@@ -325,6 +369,75 @@ export async function mountSlot(
   }
 }
 
+/** 挂载 R11 `kind: 'custom'` 内联顶栏组件（桌面/紧凑 inline 场景）。 */
+export async function mountToolbarCustomAction(
+  container: HTMLElement,
+  action: { pluginId: string; key: string; component?: string },
+  sessionId?: string,
+): Promise<() => void> {
+  const component = action.component ?? '';
+  const el = createHostElement(action.pluginId, 'toolbar-custom', component)
+  container.appendChild(el)
+  try {
+    const mod = await importPluginModule(action.pluginId, action.key, component)
+    const cleanup = mod.mount(
+      el,
+      createPluginHost({ pluginId: action.pluginId, key: action.key, sessionId }),
+    )
+    return () => {
+      try {
+        if (typeof cleanup === 'function') cleanup()
+      } catch (err) {
+        console.warn('[plugin] toolbar custom unmount failed', action.pluginId, err)
+      }
+      el.remove()
+    }
+  } catch (err) {
+    mountError(el, action.pluginId, err)
+    return () => el.remove()
+  }
+}
+
+/**
+ * 挂载 R12 消息渲染器（当前用于 user-bubble 替换）。
+ *
+ * 插件模块 `web/<entry>.js` 导出 `mount(el, host)`；host.messageRenderer.snapshot 提供
+ * 当前消息快照（content / text / images / fileAttachments / timestamp）。平台负责
+ * 失败隔离与卸载清理；默认气泡样式在无 renderer 时保持原样。
+ */
+export async function mountMessageRenderer(
+  container: HTMLElement,
+  rule: WithPlugin<MessageRendererRegistration>,
+  options: { sessionId?: string; snapshot: PluginMessageRendererContext['snapshot'] },
+): Promise<() => void> {
+  const el = createHostElement(rule.pluginId, 'message-renderer', rule.target)
+  el.dataset.rendererId = rule.id
+  container.appendChild(el)
+  try {
+    const mod = await importPluginModule(rule.pluginId, rule.key, rule.entry)
+    const cleanup = mod.mount(
+      el,
+      createPluginHost({
+        pluginId: rule.pluginId,
+        key: rule.key,
+        sessionId: options.sessionId,
+        messageRenderer: { target: rule.target, snapshot: options.snapshot } as NonNullable<PluginWebHost['messageRenderer']>,
+      }),
+    )
+    return () => {
+      try {
+        if (typeof cleanup === 'function') cleanup()
+      } catch (err) {
+        console.warn('[plugin] message renderer unmount failed', rule.pluginId, err)
+      }
+      el.remove()
+    }
+  } catch (err) {
+    mountError(el, rule.pluginId, err)
+    return () => el.remove()
+  }
+}
+
 /** 右侧 sidebar 槽位（`chat.sidebar.right`）的可用条目：一个 surface = 一个 rail 入口 + 一块面板容器。 */
 export async function listSidebarSurfaces(
   sessionId?: string,
@@ -340,6 +453,15 @@ export async function listSidebarSurfaces(
         a.pluginId.localeCompare(b.pluginId) ||
         a.surface.id.localeCompare(b.surface.id),
     )
+}
+
+/** 会话页顶栏插件动作（回退为空数组；服务端已按启用列表 + activation 过滤并排序）。 */
+export async function listSessionHeaderActions(
+  sessionId?: string,
+): Promise<Array<WithPlugin<ToolbarActionDefinition>>> {
+  const body = await loadSessionExtensions(sessionId)
+  if (body.disabledByFlag) return []
+  return [...(body.headerActions ?? [])]
 }
 
 /**

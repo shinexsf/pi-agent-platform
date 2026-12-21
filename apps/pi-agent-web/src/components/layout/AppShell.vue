@@ -18,7 +18,15 @@ import AppBreadcrumb from './AppBreadcrumb.vue';
 import AppDrawer from './AppDrawer.vue';
 import ToastHost from '../feedback/ToastHost.vue';
 import ConfirmDialogHost from '../feedback/ConfirmDialogHost.vue';
-import { closeHeaderPanel, useHeaderActions } from '../../plugins/headerActions';
+import ToolbarActionButton from '../plugin/ToolbarActionButton.vue';
+import ToolbarCustomItem from '../plugin/ToolbarCustomItem.vue';
+import {
+  closeHeaderPanel,
+  executeToolbarAction,
+  flattenToolbarActions,
+  useHeaderActions,
+  type ToolbarActionRecord,
+} from '../../plugins/headerActions';
 
 const DRAWER_STORAGE_KEY = 'pi-web-drawer-open';
 
@@ -35,18 +43,26 @@ const isCompact = useIsCompact();
  * 主题切换始终常驻 —— 它是全站开关，藏进二级菜单没人找得到。
  */
 const INLINE_ON_COMPACT = 1;
-const { actions: headerActionItems, toggle: toggleHeaderAction, activeKey, badgeOf } = useHeaderActions();
+const { actions: headerActionItems, badgeOf } = useHeaderActions();
 const moreOpen = ref(false);
 const headerRef = ref<HTMLElement | null>(null);
 
-const compactInline = computed(() => headerActionItems.value.slice(0, INLINE_ON_COMPACT));
-const compactOverflow = computed(() => headerActionItems.value.slice(INLINE_ON_COMPACT));
+const compactInline = computed(() =>
+  headerActionItems.value.filter((a) => a.compact === 'inline').slice(0, INLINE_ON_COMPACT),
+);
+const compactInlineKeys = computed(
+  () => new Set(compactInline.value.map((a) => `${a.pluginId}:${a.id}`)),
+);
+const compactOverflow = computed(() =>
+  headerActionItems.value.filter(
+    (a) => a.compact !== 'hide' && !compactInlineKeys.value.has(`${a.pluginId}:${a.id}`),
+  ),
+);
+const compactOverflowRows = computed(() => flattenToolbarActions(compactOverflow.value));
 
-async function onHeaderAction(action: (typeof headerActionItems.value)[number]): Promise<void> {
+async function onOverflowAction(action: ToolbarActionRecord): Promise<void> {
   moreOpen.value = false;
-  const anchor = headerRef.value;
-  if (!anchor) return;
-  await toggleHeaderAction(action, anchor);
+  await executeToolbarAction(action, { scope: 'global', placement: 'sheet' });
 }
 
 function readInitialDrawerState(): boolean {
@@ -106,22 +122,16 @@ onMounted(() => {
         <AppBreadcrumb />
 
         <div ref="headerRef" class="header-actions">
-          <!-- 插件顶栏动作（R11）：桌面平铺，紧凑端收起一部分 -->
+          <!-- 插件顶栏动作（R11）：桌面平铺；紧凑端 compact:'inline' 最多 1 个，其余进「更多」 -->
           <template v-for="action in isCompact ? compactInline : headerActionItems" :key="`${action.pluginId}:${action.id}`">
-            <button
-              class="header-icon-btn"
-              type="button"
-              data-header-action
-              :title="action.title"
-              :aria-label="action.title"
-              :aria-expanded="activeKey?.key === `${action.pluginId}:${action.id}`"
-              @click="onHeaderAction(action)"
-            >
-              <AppIcon :name="action.icon" :size="18" />
-              <span v-if="badgeOf(action) > 0" class="notification-badge">
-                {{ badgeOf(action) > 99 ? '99+' : badgeOf(action) }}
-              </span>
-            </button>
+            <ToolbarCustomItem v-if="action.kind === 'custom'" :action="action" />
+            <ToolbarActionButton
+              v-else
+              :action="action"
+              scope="global"
+              :badge="badgeOf(action)"
+              variant="global"
+            />
           </template>
 
           <button
@@ -145,19 +155,27 @@ onMounted(() => {
             <AppIcon :name="theme === 'dark' ? 'sun' : 'moon'" :size="18" />
           </button>
 
-          <!-- 紧凑端的「更多」菜单：收纳溢出的插件动作 + 平台动作（架构图）-->
+          <!-- 紧凑端的「更多」菜单：收纳溢出的插件动作（menu 动作展开为平铺子项） -->
           <div v-if="isCompact && moreOpen" class="header-more">
-            <button
-              v-for="action in compactOverflow"
-              :key="`more:${action.pluginId}:${action.id}`"
-              class="header-more-item"
-              type="button"
-              @click="onHeaderAction(action)"
-            >
-              <AppIcon :name="action.icon" :size="16" />
-              <span>{{ action.title }}</span>
-              <span v-if="badgeOf(action) > 0" class="header-more-badge">{{ badgeOf(action) }}</span>
-            </button>
+            <template v-for="row in compactOverflowRows" :key="row.key">
+              <div v-if="row.kind === 'label'" class="header-more-group">{{ row.title }}</div>
+              <button
+                v-else-if="row.action"
+                class="header-more-item"
+                type="button"
+                data-toolbar-action
+                :data-plugin-id="row.action.pluginId"
+                :data-action-id="row.action.id"
+                :data-action-kind="row.action.kind"
+                @click="onOverflowAction(row.action)"
+              >
+                <AppIcon v-if="row.action.icon" :name="row.action.icon" :size="16" />
+                <span>{{ row.action.title }}</span>
+                <span v-if="badgeOf(row.action) > 0" class="header-more-badge">
+                  {{ badgeOf(row.action) > 99 ? '99+' : badgeOf(row.action) }}
+                </span>
+              </button>
+            </template>
           </div>
         </div>
       </div>
@@ -325,6 +343,15 @@ onMounted(() => {
 
 .header-more-item:hover {
   background: var(--surface-alt, #f3f4f6);
+}
+
+.header-more-group {
+  padding: 6px 9px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--text-tertiary, #9ca3af);
 }
 
 .header-more-badge {

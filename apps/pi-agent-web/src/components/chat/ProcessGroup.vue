@@ -19,6 +19,7 @@ import type { ProcessBlock } from './processGroup'
 const props = defineProps<{
   blocks: ProcessBlock[]
   live: boolean
+  sessionId?: string
 }>()
 
 const pinnedExpanded = ref(false)
@@ -248,6 +249,7 @@ const durationLabel = computed(() => {
                 :rule="b.replaceRule"
                 :call="b.tc"
                 :streaming="b.streaming"
+                :session-id="sessionId"
               />
               <component
                 :is="b.binding.component"

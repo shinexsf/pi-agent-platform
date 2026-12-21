@@ -78,7 +78,7 @@ export interface SessionProjector {
 
 /** Read role from a pi message block. */
 function roleOf(role: unknown): MessageRole {
-  if (role === 'user' || role === 'assistant' || role === 'toolResult') return role;
+  if (role === 'user' || role === 'assistant' || role === 'toolResult' || role === 'custom') return role;
   return 'assistant';
 }
 
@@ -196,6 +196,9 @@ export function createSessionProjector(): SessionProjector {
       model: msg.model as string | undefined,
       provider: msg.provider as string | undefined,
       stopReason: msg.stopReason as string | undefined,
+      customType: typeof msg.customType === 'string' ? msg.customType : undefined,
+      display: typeof msg.display === 'boolean' ? msg.display : undefined,
+      details: msg.details,
       // 助手消息的 provider 失败文本。pi 只在这里给原因（失败的消息没有 content 块，
       // 也没有 error 事件）；不转发它，客户端就是一个空气泡。
       errorMessage: typeof msg.errorMessage === 'string' ? msg.errorMessage : undefined,
@@ -264,8 +267,11 @@ export function createSessionProjector(): SessionProjector {
         case 'message_end': {
           // pi 内部消息（工具集变更的 system 补丁等）不进聊天流：它们没有可渲染
           // 内容，混进来会变成空 assistant 气泡，还会把「最后一条消息」判断弄脏。
-          const rawRole = (raw.message as { role?: unknown } | undefined)?.role;
-          if (rawRole === 'system' || rawRole === 'custom') return null;
+          const rawMessage = raw.message as { role?: unknown; display?: unknown } | undefined;
+          const rawRole = rawMessage?.role;
+          if (rawRole === 'system') return null;
+          // pi custom message：display=false 完全隐藏（与 pi TUI 行为一致）。
+          if (rawRole === 'custom' && rawMessage?.display === false) return null;
           if (name === 'message_start') {
             currentMessageId = nextMessageId();
             messageStartedAt = Date.now();

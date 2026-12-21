@@ -57,7 +57,9 @@ export function createSessionPluginsRouter(deps: SessionPluginsRouterDeps): Hono
       // 只有在没有存活会话对象（worker 已回收）时才回落到会话行的 config 重新推导。
       // 绝不使用 agent 的当前 extensions —— 那是"现在"的配置，会话是"当时"的快照。
       const live = sessionRegistry().get(sessionId);
-      const resolved = live
+      // Workerless tracked sessions（SSE / 冷会话锚点）的 `plugins` 还是空默认值，不能当真；
+      // 只有存活 worker 的会话对象才持有 spawn 时的真实快照（alive=false 时回落会话行配置）。
+      const resolved = live && live.alive
         ? live.plugins
         : resolveSessionPlugins({
             snapshot,
@@ -91,17 +93,19 @@ export function createSessionPluginsRouter(deps: SessionPluginsRouterDeps): Hono
     const sessionId = c.req.param('id');
     const snapshot = getPluginSnapshot(config.pluginsDir);
     if (snapshot.disabledByFlag) {
-      return c.json({ surfaces: [], toolCards: [], disabled: {}, disabledByFlag: true });
+      return c.json({ surfaces: [], toolCards: [], headerActions: [], messageRenderers: [], disabled: {}, disabledByFlag: true });
     }
 
     const session = deps.sessionRepo.get(sessionId);
     const agent = session?.agentId ? deps.agentRepo.get(session.agentId) : null;
     if (!session) {
       const all = new Set(snapshot.plugins.filter((p) => p.status === 'active').map((p) => p.entry.id));
-      const { surfaces, toolCards } = listSessionExtensions(all);
+      const { surfaces, toolCards, headerActions, messageRenderers } = listSessionExtensions(all);
       return c.json({
         surfaces: surfaces.map(({ pluginId, key, def }) => ({ pluginId, key, ...def })),
         toolCards: toolCards.map(({ pluginId, key, def }) => ({ pluginId, key, ...def })),
+        headerActions: headerActions.map(({ pluginId, key, def }) => ({ pluginId, key, ...def })),
+        messageRenderers: messageRenderers.map(({ pluginId, key, def }) => ({ pluginId, key, ...def })),
         disabled: {},
         disabledByFlag: false,
         placeholder: true,
@@ -113,7 +117,9 @@ export function createSessionPluginsRouter(deps: SessionPluginsRouterDeps): Hono
       // 优先用存活会话对象里那份 spawn 时下发的快照（与 worker 实际装载同源）；
       // 回落时才按会话行（没有该字段再用 agent）重新推导。
       const live = sessionRegistry().get(sessionId);
-      const resolved = live
+      // Workerless tracked sessions（SSE / 冷会话锚点）的 `plugins` 还是空默认值，不能当真；
+      // 只有存活 worker 的会话对象才持有 spawn 时的真实快照（alive=false 时回落会话行配置）。
+      const resolved = live && live.alive
         ? live.plugins
         : resolveSessionPlugins({
             snapshot,
@@ -123,12 +129,25 @@ export function createSessionPluginsRouter(deps: SessionPluginsRouterDeps): Hono
             enabledPlugins: session.config?.plugins ?? agent?.config?.plugins ?? [],
           });
       const enabled = new Set(resolved.filter((r) => r.enabled).map((r) => r.id));
+      const { surfaces, toolCards, headerActions, messageRenderers } = listSessionExtensions(enabled);
+      // 有 always 贡献的插件即使未在会话启用列表里也仍然在会话页生效，不列入 disabled 提示。
+      const alwaysVisible = new Set(
+        [
+          ...surfaces.map((x) => x.pluginId),
+          ...toolCards.map((x) => x.pluginId),
+          ...headerActions.map((x) => x.pluginId),
+          ...messageRenderers.map((x) => x.pluginId),
+        ].filter((id) => !enabled.has(id)),
+      );
       const disabled: Record<string, string> = {};
-      for (const r of resolved) if (!r.enabled) disabled[r.id] = r.reason ?? '未启用';
-      const { surfaces, toolCards } = listSessionExtensions(enabled);
+      for (const r of resolved) {
+        if (!r.enabled && !alwaysVisible.has(r.id)) disabled[r.id] = r.reason ?? '未启用';
+      }
       return c.json({
         surfaces: surfaces.map(({ pluginId, key, def }) => ({ pluginId, key, ...def })),
         toolCards: toolCards.map(({ pluginId, key, def }) => ({ pluginId, key, ...def })),
+        headerActions: headerActions.map(({ pluginId, key, def }) => ({ pluginId, key, ...def })),
+        messageRenderers: messageRenderers.map(({ pluginId, key, def }) => ({ pluginId, key, ...def })),
         disabled,
         disabledByFlag: false,
         placeholder: false,
@@ -136,7 +155,7 @@ export function createSessionPluginsRouter(deps: SessionPluginsRouterDeps): Hono
       });
     } catch (err) {
       logger.warn({ sessionId, err: String(err) }, 'session extension resolution failed');
-      return c.json({ surfaces: [], toolCards: [], disabled: {}, disabledByFlag: false });
+      return c.json({ surfaces: [], toolCards: [], headerActions: [], messageRenderers: [], disabled: {}, disabledByFlag: false });
     }
   });
 

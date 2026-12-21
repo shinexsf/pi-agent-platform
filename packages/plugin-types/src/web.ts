@@ -48,6 +48,49 @@ export interface ToolCardHostExtras {
 }
 
 /** 浏览器侧宿主能力。 */
+/** R12 用户消息气泡渲染器拿到的消息快照（普通 JSON，非响应式）。 */
+export interface PluginUserMessageBubbleSnapshot {
+  id: string;
+  /** 原始消息文本（可能含 `<file attId=...>` 信封标签）。 */
+  content: string;
+  /** 去掉 `<file>` 标签后的展示文本（与内置气泡的文本一致）。 */
+  text: string;
+  images: Array<{ mimeType: string; data: string; sha256?: string }>;
+  fileAttachments: Array<{ attId: string; name: string; type: string }>;
+  timestamp?: number;
+}
+
+/** R12 system-event 渲染器快照（解析后的 `<system-event>` 信封）。 */
+export interface PluginSystemEventSnapshot {
+  id: string;
+  raw: string;
+  attrs: Record<string, string>;
+  kind?: string;
+  source?: string;
+  name?: string;
+  fired?: string;
+  run?: string;
+  instruction?: string;
+  data?: unknown;
+  timestamp?: number;
+}
+
+/** R12 custom-message 渲染器快照（pi custom_message / custom role）。 */
+export interface PluginCustomMessageSnapshot {
+  id: string;
+  customType: string;
+  content: string;
+  text: string;
+  details?: unknown;
+  images: Array<{ mimeType: string; data: string; sha256?: string }>;
+  timestamp?: number;
+}
+
+export type PluginMessageRendererContext =
+  | { target: 'user-bubble' | 'user-images' | 'user-files'; snapshot: PluginUserMessageBubbleSnapshot }
+  | { target: 'system-event'; snapshot: PluginSystemEventSnapshot }
+  | { target: 'custom-message'; snapshot: PluginCustomMessageSnapshot };
+
 export interface PluginWebHost {
   readonly pluginId: string;
   /** 插件内部 key（`/api/p/<key>/...` 路由前缀）。 */
@@ -86,8 +129,13 @@ export interface PluginWebHost {
     /** 轻提示。 */
     toast(message: string, kind?: 'info' | 'success' | 'error'): void;
   };
-  /** 工具卡片专属能力；非卡片挂载点下为 `undefined`。 */
+    /** 工具卡片专属能力；非卡片挂载点下为 `undefined`。 */
   toolCard?: ToolCardHostExtras;
+  /**
+   * 消息渲染器专属上下文；只在 R12 messageRenderer 挂载点提供。
+   * 插件通过 `host.messageRenderer.snapshot` 读取当前用户消息（含去除 `<file>` 标签后的 text / 图片 / 附件）。
+   */
+  readonly messageRenderer?: PluginMessageRendererContext;
   /**
    * 主题：平台保证下列 CSS 变量存在于 `el` 的**祖先链**上（暗色自动切换，插件不用自己判断）。
    *
@@ -114,10 +162,20 @@ export interface PluginWebHost {
 }
 
 /**
- * web facet 挂载入口。
+ * web facet 挂载入口（panel / modal / slot / page / toolCard）。
  *
- * - 所有 DOM 节点必须落在 `el` 之内（不得 teleport 到外部）
- * - 不得写全局 CSS 选择器
- * - 返回的清理函数在槽位关闭时被调用（宿主先停止推数据，再调用它，最后移除 `el`）
+ * - 默认把内容画在宿主给的 `el` 内；
+ * - **完全 DOM 逃逸是允许的**（Phase 2 拍板）：可以直接监听/修改 `document`、往任意位置挂悬浮窗/浮层，
+ *   平台不设沙箱或闸门。但平台 DOM 结构不保证稳定（Vue 重渲染/改版可能让补丁失效），
+ *   插件必须自己清理加的节点 / 监听器 / 定时器、做好样式隔离并跟随主题 CSS 变量，不破坏平台控件/事件；
+ * - 返回的清理函数在槽位关闭时被调用（宿主先停止推数据，再调用它，最后移除 `el`）。
  */
 export type PluginWebMount = (el: HTMLElement, host: PluginWebHost) => void | (() => void);
+
+/**
+ * `kind: 'command'` 的入口形状（`web/<component>.js` 导出 `run(host)`）。
+ *
+ * 宿主只渲染固定触发点（按钮/菜单项），点击后交给插件代码决定后续 UI（可完全 DOM 逃逸）。
+ * 抛错/异步失败由宿主 catch、log 并 toast，不白屏；宿主不等待长期任务。
+ */
+export type PluginWebCommand = (host: PluginWebHost) => void | Promise<void>;

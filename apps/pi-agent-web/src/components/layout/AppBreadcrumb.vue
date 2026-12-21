@@ -31,9 +31,11 @@ const crumbs = computed<Crumb[]>(() => {
   const path = route.path;
   const result: Crumb[] = [];
 
-  const top = nodes.value.find((node) => isWithin(path, node.path));
+  const top = nodes.value.find((node) =>
+    node.directory ? node.children.some((child) => isWithin(path, child.path)) : isWithin(path, node.path),
+  );
   if (top) {
-    result.push({ label: top.label, to: top.path });
+    result.push({ label: top.label, ...(top.directory ? {} : { to: top.path }) });
     const leaf = top.children.find((child) => isWithin(path, child.path));
     if (leaf) {
       result.push(leaf.path === path ? { label: leaf.label } : { label: leaf.label, to: leaf.path });

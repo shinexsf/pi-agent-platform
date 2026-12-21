@@ -194,6 +194,7 @@ export function useSSE(options: UseSSEOptions) {
   function isSameMessage(a: MessageDTO, b: MessageDTO): boolean {
     if (a.role !== b.role) return false
     if (a.role === 'user') return (a.content ?? '') === (b.content ?? '')
+    if (a.role === 'custom') return a.customType === b.customType && (a.content ?? '') === (b.content ?? '')
     if (a.role === 'assistant') {
       const aIds = toolCallIdSignature(a)
       const bIds = toolCallIdSignature(b)
@@ -348,6 +349,9 @@ export function useSSE(options: UseSSEOptions) {
       if (delta.model) existing.model = delta.model
       if (delta.provider) existing.provider = delta.provider
       if (delta.stopReason) existing.stopReason = delta.stopReason
+      if (delta.customType) existing.customType = delta.customType
+      if (delta.display !== undefined) existing.display = delta.display
+      if (delta.details !== undefined) existing.details = delta.details
       if (delta.errorMessage) existing.errorMessage = delta.errorMessage
       if (delta.toolCallId) existing.toolCallId = delta.toolCallId
       if (delta.toolName) existing.toolName = delta.toolName
@@ -374,6 +378,9 @@ export function useSSE(options: UseSSEOptions) {
         model: delta.model,
         provider: delta.provider,
         stopReason: delta.stopReason,
+        customType: delta.customType,
+        display: delta.display,
+        details: delta.details,
         errorMessage: delta.errorMessage,
         usage: delta.usage,
         durationMs: delta.durationMs,

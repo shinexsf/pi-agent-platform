@@ -179,7 +179,14 @@ flowchart TB
   - 绝不代勾（不因为插件声明就自动加进 agent 的 `extensions`）
 - **facet 宿主边界**：8 个能力面 + `events` 出口 + `dataDir` 只在 server facet（及 server 进程执行的 `web/index.js register`）提供；worker `init({ bridge, log })`、extension `init(pi, { bridge })` 只有 bridge，需要 server 能力或写 dataDir 走 `bridge.call` 反调 server facet
 - **统一运行期注册中心**：server 侧 UI/routes/actions/services/bus/反向方法/static/declared/rejected/disposer 账本按 pluginId 归 `PluginRuntimeRegistry`；`disposePlugin` / rollback 一次清完并注销 `plugin:<key>` 反向方法；注册只发生在 `init()`/`register()`（不做运行期动态注册；`registrationCount()` 断言已作废）
-- **查询 scope 分离**：`/api/extensions` 只返回 global；`/api/sessions/:id/extensions` 只返回 session（`chat.sidebar.right` + toolCards，按 enabled 插件过滤）；`/api/plugins/<key>/extensions` 返回单插件完整贡献
+- **统一顶栏动作模型（R11）**：`ToolbarActionDefinition`（`kind: navigate|panel|modal|command|menu`）取代旧 `HeaderActionDefinition`，**不做旧形状兼容**；`navigate` 仅允许 global 且必须有 `path`、不能给 `component`；`panel/modal/command` 必须有存在的 `web/<component>.js`；`menu.items` 非空、一层、不嵌套 menu；非法注册进 `rejected`。`command` 入口导出 `run(host)`；`panel/modal` 入口 `mount(el, host)`；宿主负责按钮/菜单/overflow/sheet/modal/定位与关闭
+- **activation（会话级 UI 扩展点）**：`activation: 'plugin' | 'always'`（缺省 `plugin`）；`plugin` 按会话/agent `config.plugins` 过滤，`always` 跳过启用列表但**仍受平台 registry `enabled:false` / kill switch 总闸约束**；无浏览器本地禁用层；global 动作 / 插件空间槽位不接受 activation
+- **R12 消息渲染器（`messageRenderers`）**：target 闭合枚举 `user-bubble | user-images | user-files | system-event | custom-message`；不注册时默认样式 MUST 保持不变（`.message-user-bubble`、ImageGrid/file cards、`SystemEventCard`、`CustomMessageCard`）；注册需 `id/target/entry` 且 `web/<entry>.js` 存在，`activation` 同会话级规则，`match` 仅 `custom-message` 使用；同一 target（custom-message 同 customType）只激活 `order` 最小（再按 pluginId/id）的一个渲染器；平台 MUST 继续提供外层 `.message-user` 与「回到这里」按钮，插件只替换气泡主体/对应区域，`mount(el, host)` 的 `host.messageRenderer.snapshot` 按 target 提供 user-* / system-event / custom-message 三种形状
+- **R10 工具卡折叠例外**：仅插件注册的 `toolCard` 可声明 `fold: 'never'`（默认内置卡不提供例外）；`processGroup.ts` MUST 把匹配 `fold==='never'` 的工具调用拆出过程组并独立渲染，其余工具照常进过程组
+- **R9 平台槽位**：闭合枚举包括 `chat.sidebar.right`（rail + 容器外框）与 `chat.composer.left` / `chat.composer.right`（输入区左右功能区，按 order 线性挂载；宿主控制禁用态与移动端隐藏）
+- **R1 纯目录节点**：`host.ui.directory` / `ui.page({ directory:true })` 只进导航分组，不登记路由、不挂组件；`PageRegistration.directory=true`、`entry=""`；子页通过 `parent: path` 挂载
+- **完全 DOM 逃逸允许**：插件 web 代码可直接操作 `document` / 任意浮层，平台不设沙箱或 overlay root API；平台 DOM 结构不保证稳定，插件 MUST 自行清理节点/监听器/定时器、样式隔离并跟随主题 CSS 变量；宿主卸载时仍调用 `mount` 清理函数
+- **查询 scope 分离**：`/api/extensions` 只返回 global；`/api/sessions/:id/extensions` 只返回 session（`chat.sidebar.right` + toolCards + session headerActions，按 enabled 插件 + activation 过滤）；`/api/plugins/<key>/extensions` 返回单插件完整贡献（含 `headerActions` 与 `sessionHeaderActions`）
 - **worker/extension 可选 `describe()`**：无参、无副作用、不依赖 pi/bridge、仅静态声明展示，不参与装载决策；worker 侧注册信息平台采集不到，需实际运行后看会话资源
 - **插件不拥有数据库表**：要持久化就按自己 id 前缀建，平台不提供插件 schema DSL
 - **不做全局 CSS**：样式与状态收在 `el` 与 `host` 里

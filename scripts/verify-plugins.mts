@@ -111,14 +111,47 @@ export default {
     host.ui.page({ path: '/fixture', label: 'Fixture', icon: 'beaker', component: 'page', order: 900 });
     // R1 二级页：挂到别的页面下（parent 只认路径字符串）
     host.ui.page({ path: '/fixture/sub', label: 'Fixture Sub', component: 'page', parent: '/fixture' });
+    // 纯目录一级节点 + 挂到它下面的二级页（带 icon）
+    host.ui.directory({ path: '/fixture-dir', label: 'Fixture Dir', icon: 'folder', order: 60 });
+    host.ui.page({ path: '/fixture-dir/child', label: 'Fixture Dir Child', icon: 'check', component: 'page', parent: '/fixture-dir' });
     // dataDir：插件私有可写目录（装载时由入口创建）
     globalThis.__fixtureDataDir = host.dataDir;
+    // R11 顶栏动作（新统一契约）：panel + menu（含 navigate/command 子项）
+    host.ui.headerAction({
+      id: 'fixture-panel', kind: 'panel', icon: 'beaker', title: 'Fixture Panel', component: 'panel', order: 50,
+      badge: { endpoint: '/hello' },
+    });
+    host.ui.headerAction({
+      id: 'fixture-custom', kind: 'custom', title: 'Fixture Custom', component: 'card', order: 55,
+    });
+    host.ui.headerAction({
+      id: 'fixture-menu', kind: 'menu', icon: 'menu', title: 'Fixture Menu',
+      items: [
+        { id: 'nav', kind: 'navigate', title: 'Fixture Page', path: '/fixture' },
+        { id: 'cmd', kind: 'command', title: 'Fixture Command', component: 'command' },
+      ],
+    });
+    // R11 会话页顶栏动作（session scope）：默认 plugin + 显式 always
+    host.session.headerActions.register({
+      id: 'session-panel', kind: 'panel', title: 'Session Panel', component: 'panel', activation: 'plugin',
+    });
+    host.session.headerActions.register({
+      id: 'session-command', kind: 'command', title: 'Session Command', component: 'command', activation: 'always',
+    });
+    // R12 消息渲染器替换（默认 plugin activation）
+    host.session.messageRenderers.register({
+      id: 'user-bubble', target: 'user-bubble', entry: 'bubble', title: 'Fixture 用户气泡',
+    });
+    host.session.messageRenderers.register({
+      id: 'system-event', target: 'system-event', entry: 'bubble', title: 'Fixture 系统事件',
+    });
     // R9 挂载点
     host.ui.slot({ slot: 'chat.sidebar.right', id: 'fixture-panel', title: 'Fixture', component: 'panel' });
+    host.ui.slot({ slot: 'chat.composer.left', id: 'fixture-composer', title: 'Fixture Composer', component: 'panel', order: 5 });
     // 插件空间槽位（<pluginId>.<name>）：进全局聚合，由宿主插件自己装载
     host.ui.slot({ slot: 'fixture.host-point', id: 'host-point', title: '宿主点位', component: 'panel' });
     // R10 工具卡
-    host.ui.toolCard({ tool: 'fixture_tool', mode: 'replace', entry: 'card' });
+    host.ui.toolCard({ tool: 'fixture_tool', mode: 'replace', entry: 'card', fold: 'never' });
     // R2 HTTP 路由（字面量 + 命名参数 + 通配）
     host.http.route({ method: 'GET', path: '/hello', handler: () => ({ json: { ok: true } }) });
     host.http.route({ method: 'GET', path: '/item/:id', handler: (req) => ({ json: { id: req.params.id } }) });
@@ -188,6 +221,50 @@ export default {
   'web/page.js': `export function mount(el) { el.textContent = 'page-v1'; }`,
   'web/panel.js': `export function mount(el) { el.textContent = 'panel'; }`,
   'web/card.js': `export function mount(el) { el.textContent = 'card'; }`,
+  'web/command.js': `export function run(host) { globalThis.__fixtureCommandHost = { pluginId: host.pluginId, sessionId: host.sessionId }; }`,
+  'web/bubble.js': `export function mount(el, host) { el.textContent = 'bubble:' + (host.messageRenderer?.snapshot.text ?? ''); }`,
+});
+
+/** activation: always 的插件（不在 enabled 列表里也要在会话扩展查询里出现）；带一条 plugin 作用域动作作为反例。 */
+writePlugin('fixture-always', {
+  'server/index.js': `
+export default {
+  init(host) {
+    host.session.headerActions.register({
+      id: 'always-command', kind: 'command', title: 'Always Command', component: 'command', activation: 'always',
+    });
+    host.session.headerActions.register({
+      id: 'plugin-only-command', kind: 'command', title: 'Plugin Only', component: 'command', activation: 'plugin',
+    });
+    host.ui.slot({ slot: 'chat.sidebar.right', id: 'always-surface', title: 'Always Surface', component: 'panel', activation: 'always' });
+    host.session.toolCards.register({
+      tool: 'always_tool', mode: 'replace', entry: 'card', activation: 'always',
+    });
+    host.session.messageRenderers.register({
+      id: 'always-bubble', target: 'user-bubble', entry: 'bubble', title: 'Always Bubble', activation: 'always',
+    });
+  },
+};
+`,
+  'web/command.js': `export function run(host) { globalThis.__fixtureAlwaysHost = host.sessionId; }`,
+  'web/panel.js': `export function mount(el) { el.textContent = 'always-panel'; }`,
+  'web/card.js': `export function mount(el) { el.textContent = 'always-card'; }`,
+  'web/bubble.js': `export function mount(el) { el.textContent = 'always-bubble'; }`,
+});
+
+/** registry enabled:false：即使声明 activation:always，插件不装载就没有贡献（平台总闸优先）。 */
+writePlugin('fixture-always-disabled', {
+  'server/index.js': `
+globalThis.__fixtureDisabledRan = true;
+export default {
+  init(host) {
+    host.session.headerActions.register({
+      id: 'ghost-command', kind: 'command', title: 'Ghost', component: 'command', activation: 'always',
+    });
+  },
+};
+`,
+  'web/command.js': `export function run(host) { void host; }`,
 });
 
 /** 非法注册：重名 / 未定义槽位 / 非法路由模式，全部必须进 `rejected`。 */
@@ -206,6 +283,38 @@ export default {
     host.ui.slot({ slot: 'chat.sidebar.right', id: 'y', component: 'missing' });       // 入口不存在
     host.ui.toolCard({ tool: 't', mode: 'regions', regions: { banner: 'card' } });  // 未知区域
     host.methods.handle('', () => ({}));                                            // 空方法名
+    // R11 新契约拒绝项
+    host.ui.headerAction({ id: 'old-shape', icon: 'bell', title: '旧形状', component: 'card' });              // 缺 kind
+    host.ui.headerAction({ id: 'bad-compact', kind: 'panel', title: 'Bad Compact', component: 'card', compact: 'wide' });
+    host.ui.headerAction({ id: 'bad-badge', kind: 'panel', title: 'Bad Badge', component: 'card', badge: { endpoint: 'no-slash' } });
+    host.ui.headerAction({ id: 'nav-with-component', kind: 'navigate', title: 'Bad Nav', path: '/x', component: 'card' });
+    host.ui.headerAction({ id: 'nav-no-path', kind: 'navigate', title: 'Bad Nav 2' });
+    host.ui.headerAction({ id: 'menu-empty', kind: 'menu', title: 'Empty Menu', items: [] });
+    host.ui.headerAction({
+      id: 'menu-nested', kind: 'menu', title: 'Nested Menu',
+      items: [{ id: 'x', kind: 'menu', title: 'Nested' }],
+    });
+    host.ui.headerAction({ id: 'global-activation', kind: 'panel', title: 'Activation', component: 'card', activation: 'always' });
+    host.session.headerActions.register({ id: 'session-nav', kind: 'navigate', title: 'Session Nav', path: '/x' });
+    host.session.headerActions.register({
+      id: 'session-menu-nav', kind: 'menu', title: 'Session Menu Nav',
+      items: [{ id: 'snav', kind: 'navigate', title: 'Session Nav Item', path: '/x' }],
+    });
+    host.session.headerActions.register({ id: 'session-bad-act', kind: 'panel', title: 'Bad Act', component: 'card', activation: 'sometimes' });
+    host.ui.slot({ slot: 'fixture.host-point', id: 'global-slot-act', component: 'card', activation: 'always' });  // 插件空间不支持 activation
+    host.ui.toolCard({ tool: 'bad_act_tool', mode: 'replace', entry: 'card', activation: 'sometimes' });
+    host.session.headerActions.register({ id: 'dup-session', kind: 'panel', title: 'Dup', component: 'card' });
+    host.session.headerActions.register({ id: 'dup-session', kind: 'panel', title: 'Dup', component: 'card' });
+    // R12 消息渲染器拒绝项
+    host.session.messageRenderers.register({ id: 'bad-target', target: 'assistant', entry: 'card' });
+    host.session.messageRenderers.register({ id: 'missing-entry', target: 'user-bubble', entry: 'missing' });
+    host.session.messageRenderers.register({ id: 'bad-act', target: 'user-bubble', entry: 'card', activation: 'sometimes' });
+    host.session.messageRenderers.register({ id: 'dup-renderer', target: 'user-bubble', entry: 'card' });
+    host.session.messageRenderers.register({ id: 'dup-renderer', target: 'user-bubble', entry: 'card' });
+    host.ui.directory({ path: 'no-slash', label: 'Bad Dir' });
+    host.ui.toolCard({ tool: 'bad_fold', mode: 'replace', entry: 'card', fold: 'always' });
+    host.ui.headerAction({ id: 'custom-path', kind: 'custom', title: 'Bad Custom', path: '/x', component: 'card' });
+    host.session.messageRenderers.register({ id: 'bad-match', target: 'user-bubble', entry: 'card', match: 'x' });
   },
 };
 `,
@@ -240,10 +349,10 @@ writeFileSync(
   JSON.stringify(
     {
       version: 1,
-      plugins: ['fixture-full', 'fixture-illegal', 'fixture-describe-bad', 'fixture-oldapi'].map((id) => ({
+      plugins: ['fixture-full', 'fixture-always', 'fixture-always-disabled', 'fixture-illegal', 'fixture-describe-bad', 'fixture-oldapi'].map((id) => ({
         id,
         dir: path.join(pluginsDir, id),
-        enabled: true,
+        enabled: id !== 'fixture-always-disabled',
       })),
     },
     null,
@@ -365,19 +474,54 @@ check(byId.get('fixture-oldapi')?.status === 'degraded', 'apiVersion 不匹配 �
 await loadPluginExtensions(snapshot, deps);
 
 const full = getPluginExtensions('fixture-full');
-check(full.pages.length === 2, 'R1 页面注册成功（含一个 parent 二级页）', full.pages);
+check(full.pages.length === 4, 'R1 页面注册成功（含 parent 二级页 + 纯目录节点 + 目录子页）', full.pages);
 check(
   full.pages.some((p) => p.path === '/fixture/sub' && p.parent === '/fixture'),
   'R1 page.parent 原样保留（跨插件挂载只认路径字符串）',
   full.pages,
 );
-check(full.surfaces.length === 2, 'R9 挂载点注册成功（平台空间 + 插件空间各一）', full.surfaces);
+check(
+  full.pages.some((p) => p.path === '/fixture-dir' && p.directory === true && p.entry === '') &&
+    full.pages.some((p) => p.path === '/fixture-dir/child' && p.parent === '/fixture-dir'),
+  '纯目录一级节点（directory: true / entry 空）+ 目录子页 parent/icon',
+  full.pages,
+);
+check(full.surfaces.length === 3, 'R9 挂载点注册成功（sidebar + composer + 插件空间各一）', full.surfaces);
+check(
+  full.surfaces.some((x) => x.slot === 'chat.composer.left' && x.id === 'fixture-composer'),
+  'R9 composer slot 注册成功（chat.composer.left）',
+  full.surfaces,
+);
 check(
   full.surfaces.some((s) => s.slot === 'fixture.host-point' && (s as { scope?: string }).scope === 'global'),
   '插件空间槽位记为 global 作用域',
   full.surfaces,
 );
-check(full.toolCards.length === 1, 'R10 工具卡注册成功', full.toolCards);
+check(full.toolCards.length === 1 && full.toolCards[0]!.fold === 'never', 'R10 工具卡注册成功（fold: never）', full.toolCards);
+check(full.headerActions.length === 3, 'R11 管理页顶栏动作注册成功（panel + menu + custom）', full.headerActions);
+check(full.headerActions.some((a) => a.id === 'fixture-custom' && a.kind === 'custom'), 'R11 custom toolbar action 注册成功', full.headerActions);
+check(full.sessionHeaderActions.length === 2, 'R11 会话页顶栏动作注册成功（默认 plugin + always）', full.sessionHeaderActions);
+check(
+  full.messageRenderers.length === 2 &&
+    full.messageRenderers.some((r) => r.target === 'user-bubble' && r.activation === 'plugin') &&
+    full.messageRenderers.some((r) => r.target === 'system-event' && r.activation === 'plugin'),
+  'R12 消息渲染器注册成功（user-bubble + system-event，默认 activation=plugin）',
+  full.messageRenderers,
+);
+check(
+  full.headerActions.some((a) => a.kind === 'panel' && a.id === 'fixture-panel') &&
+    full.headerActions.some((a) => a.kind === 'menu' && a.items?.length === 2),
+  '统一 action 形状保留 kind / component / items',
+  full.headerActions,
+);
+check(
+  full.sessionHeaderActions.every((a) => a.activation === 'plugin' || a.activation === 'always') &&
+    full.surfaces
+      .filter((s) => (s as { scope?: string }).scope === 'session')
+      .every((s) => (s as { activation?: string }).activation === 'plugin'),
+  '会话级扩展点默认 activation=plugin（surface / sessionHeaderAction）',
+  { surfaces: full.surfaces, sessionHeaderActions: full.sessionHeaderActions },
+);
 check(full.routes.length === 5, 'R2 五条路由注册成功（字面量 / :param / * / 附件 / 流式）', full.routes);
 check(full.rejected.length === 0, 'fixture-full 无被拒项', full.rejected);
 check(!!reverseMethods['plugin:fixture-full'], 'R3 反向方法挂到分发表', reverseMethods);
@@ -436,9 +580,73 @@ check(byId.get('fixture-describe-bad')?.status === 'active', 'describe() 失败�
     globalExt.surfaces.map((s) => s.def.slot),
   );
   check(
-    sessionExt.surfaces.length === 1 && sessionExt.surfaces[0]!.def.slot === 'chat.sidebar.right',
-    'session 查询只含 session scope surfaces（不泄漏 global 插件空间）',
+    sessionExt.surfaces.some((s) => s.def.slot === 'chat.sidebar.right') &&
+      sessionExt.surfaces.some((s) => s.def.slot === 'chat.composer.left') &&
+      sessionExt.surfaces.every(
+        (s) =>
+          s.def.slot === 'chat.sidebar.right' ||
+          s.def.slot === 'chat.composer.left' ||
+          s.def.slot === 'chat.composer.right',
+      ),
+    'session 查询只含平台空间 surfaces（sidebar + composer，不泄漏 global 插件空间）',
     sessionExt.surfaces.map((s) => s.def.slot),
+  );
+  check(
+    globalExt.headerActions.some((a) => a.def.id === 'fixture-panel') &&
+      sessionExt.headerActions.some((a) => a.def.id === 'session-panel'),
+    'global / session 顶栏动作分开返回',
+    { global: globalExt.headerActions.map((a) => a.def.id), session: sessionExt.headerActions.map((a) => a.def.id) },
+  );
+  // fixture-always 未在 enabledIds 中：always 贡献出现，plugin 作用域动作被过滤
+  const alwaysExt = listSessionExtensions(new Set(['fixture-full']));
+  check(
+    alwaysExt.headerActions.some((a) => a.pluginId === 'fixture-always' && a.def.id === 'always-command') &&
+      !alwaysExt.headerActions.some((a) => a.pluginId === 'fixture-always' && a.def.id === 'plugin-only-command'),
+    'activation: always 绕过会话启用列表；plugin 作用域仍被过滤',
+    alwaysExt.headerActions.map((a) => `${a.pluginId}:${a.def.id}`),
+  );
+  check(
+    alwaysExt.surfaces.some((s) => s.pluginId === 'fixture-always' && s.def.id === 'always-surface') &&
+      alwaysExt.toolCards.some((t) => t.pluginId === 'fixture-always' && t.def.tool === 'always_tool') &&
+      alwaysExt.messageRenderers.some((r) => r.pluginId === 'fixture-always' && r.def.id === 'always-bubble'),
+    'activation: always 覆盖 surfaces / toolCards / messageRenderers',
+    {
+      surfaces: alwaysExt.surfaces.map((s) => s.pluginId),
+      toolCards: alwaysExt.toolCards.map((t) => t.pluginId),
+      messageRenderers: alwaysExt.messageRenderers.map((r) => `${r.pluginId}:${r.def.id}`),
+    },
+  );
+  check(
+    alwaysExt.messageRenderers.some((r) => r.pluginId === 'fixture-full' && r.def.id === 'user-bubble') &&
+      alwaysExt.messageRenderers.some((r) => r.pluginId === 'fixture-full' && r.def.target === 'system-event'),
+    'session 查询返回 fixture-full 的 user-bubble / system-event 渲染器',
+    alwaysExt.messageRenderers.map((r) => `${r.pluginId}:${r.def.id}`),
+  );
+  const emptyEnabled = listSessionExtensions(new Set());
+  check(
+    emptyEnabled.headerActions.some((a) => a.pluginId === 'fixture-always' && a.def.id === 'always-command') &&
+      !emptyEnabled.headerActions.some((a) => a.def.id === 'session-panel') &&
+      !emptyEnabled.surfaces.some((s) => s.def.id === 'fixture-panel') &&
+      !emptyEnabled.toolCards.some((t) => t.def.tool === 'fixture_tool') &&
+      emptyEnabled.messageRenderers.length === 1 &&
+      emptyEnabled.messageRenderers[0]!.def.id === 'always-bubble',
+    '空启用列表：仅 always 贡献保留，其余 session 贡献全部过滤',
+    {
+      headerActions: emptyEnabled.headerActions.map((a) => `${a.pluginId}:${a.def.id}`),
+      surfaces: emptyEnabled.surfaces.map((s) => s.pluginId),
+      toolCards: emptyEnabled.toolCards.map((t) => t.pluginId),
+    },
+  );
+  check(
+    (globalThis as { __fixtureDisabledRan?: boolean }).__fixtureDisabledRan !== true &&
+      !emptyEnabled.headerActions.some((a) => a.pluginId === 'fixture-always-disabled') &&
+      (
+        await import(path.join(platformRoot, 'packages/core/src/services/plugins.js') as string) as {
+          resolveSessionPlugins(o: unknown): Array<{ id: string; enabled: boolean }>;
+        }
+      ).resolveSessionPlugins({ snapshot, enabledPlugins: ['fixture-always-disabled'] })
+        .find((r) => r.id === 'fixture-always-disabled')?.enabled === false,
+    '总闸优先：registry enabled:false 的插件不装载，activation:always 也没有贡献',
   );
 }
 check(
@@ -453,7 +661,8 @@ check(
 section('2) 拒绝可见（E）');
 const illegal = getPluginExtensions('fixture-illegal');
 const reasons = illegal.rejected.map((r) => `${r.kind}:${r.reason}`);
-check(illegal.rejected.length === 9, `非法注册 9 条全部进 rejected（实际 ${illegal.rejected.length}）`, reasons);
+// 原 9 + R11 14 + R12 4 + Phase3 混项 4 = 31 条
+check(illegal.rejected.length === 31, `非法注册 31 条全部进 rejected（实际 ${illegal.rejected.length}）`, reasons);
 check(reasons.some((r) => r.includes('重复注册')), '同 method+path 重名被拒');
 check(reasons.some((r) => r.includes('只能作为最后一段')), '* 非末段被拒');
 check(reasons.some((r) => r.includes('必须独占一段')), '* 不独占一段被拒');
@@ -462,6 +671,27 @@ check(reasons.filter((r) => r.includes('invalid-slot-name')).length === 3, '保�
 check(reasons.some((r) => r.includes('入口文件不存在')), '缺失 web 入口被拒');
 check(reasons.some((r) => r.includes('未知区域')), '未知工具卡区域被拒');
 check(reasons.some((r) => r.includes('方法名必须是非空字符串')), '空方法名被拒');
+check(reasons.some((r) => r.includes('reason:kind 必须是') || r.includes('kind 必须是 navigate/panel/modal/command/menu')), '旧 headerAction 形状缺 kind 被拒');
+check(reasons.some((r) => r.includes('compact 只能是 inline/menu/hide')), '非法 compact 被拒');
+check(reasons.some((r) => r.includes('badge.endpoint 必须以 / 开头')), '非法 badge.endpoint 被拒');
+check(reasons.some((r) => r.includes('navigate 不能再给 component')), 'navigate + component 被拒');
+check(reasons.some((r) => r.includes('path 必须以 / 开头（navigate 必填）')), 'navigate 缺 path 被拒');
+check(reasons.some((r) => r.includes('menu.items 必须是非空数组')), '空 menu.items 被拒');
+check(reasons.some((r) => r.includes('items[0].kind 只能是 navigate/panel/modal/command')), 'menu 嵌套 menu 被拒');
+check(reasons.some((r) => r.includes('全局 headerAction 不支持 activation')), 'global action 带 activation 被拒');
+check(reasons.some((r) => r.includes('navigate 仅允许管理页 global 注册')), 'session action 注册 navigate 被拒');
+check(reasons.some((r) => r.includes('sessionHeaderAction') && r.includes('items[0].navigate 仅允许管理页 global 注册')), 'session menu 子项 navigate 被拒');
+check(reasons.some((r) => r.includes('activation 只能是 plugin/always')), '非法 activation 被拒（session action / toolCard）');
+check(reasons.some((r) => r.includes('插件空间槽位不支持 activation')), '插件空间槽位带 activation 被拒');
+check(reasons.some((r) => r.includes('同一插件内 sessionHeaderAction id 重复')), 'session headerAction id 重复被拒');
+check(reasons.some((r) => r.includes('messageRenderer') && r.includes('target 只能是 user-bubble')), '消息渲染器非法 target 被拒');
+check(reasons.some((r) => r.includes('messageRenderer') && r.includes('入口文件不存在')), '消息渲染器缺失入口被拒');
+check(reasons.some((r) => r.includes('messageRenderer') && r.includes('activation 只能是 plugin/always')), '消息渲染器非法 activation 被拒');
+check(reasons.some((r) => r.includes('messageRenderer') && r.includes('同一插件内 messageRenderer id 重复')), '消息渲染器 id 重复被拒');
+check(reasons.some((r) => r.includes('path 必须以 / 开头')), '纯目录节点非法 path 被拒');
+check(reasons.some((r) => r.includes('fold 只能是 never')), 'toolCard 非法 fold 被拒');
+check(reasons.some((r) => r.includes('custom 不能给 path')), 'custom toolbar 带 path 被拒');
+check(reasons.some((r) => r.includes('match 仅 custom-message 使用')), 'messageRenderer 非 custom-message 带 match 被拒');
 
 // ── 4. 分发断言（R2 三条路径）────────────────────────────────────────────
 
@@ -516,6 +746,12 @@ check(
 check(
   (afterReloadContrib?.actions ?? []).some((a) => a.name === 'fixture-full.ping.tool'),
   'D reload 后 actions 服务等外部贡献重新注册一致',
+);
+check(
+  (afterReloadContrib?.extensions.sessionHeaderActions ?? []).length === 2 &&
+    (afterReloadContrib?.extensions.headerActions ?? []).length === 3 &&
+    (afterReloadContrib?.extensions.messageRenderers ?? []).length === 2,
+  'D reload 后 headerActions / sessionHeaderActions / messageRenderers 账本一致',
 );
 check(
   (globalThis.__fixtureDispose as number | undefined) === 1,
@@ -930,6 +1166,12 @@ void hostOfProbe;
 await disposeAllExtensions();
 check(getPluginRuntimeContributions('fixture-full') === undefined, '全部卸载后统一注册中心无插件记录');
 check(!reverseMethods['plugin:fixture-full'], '全部卸载后反向方法表已注销');
+check(
+  getPluginExtensions('fixture-full').sessionHeaderActions.length === 0 &&
+    getPluginExtensions('fixture-full').headerActions.length === 0 &&
+    getPluginExtensions('fixture-full').messageRenderers.length === 0,
+  '全部卸载后 headerActions / sessionHeaderActions / messageRenderers 清空',
+);
 check(realActions.count() === 0, '全部卸载后统一 actions 表归零');
 check(realServices.count() === 0, '全部卸载后统一 services 表归零');
 check(realBus.topics().every((t) => t.owner !== 'fixture-full'), '全部卸载后该插件 topic 清空');
