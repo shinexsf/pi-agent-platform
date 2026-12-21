@@ -185,6 +185,7 @@ flowchart TB
 - **R10 工具卡折叠例外**：仅插件注册的 `toolCard` 可声明 `fold: 'never'`（默认内置卡不提供例外）；`processGroup.ts` MUST 把匹配 `fold==='never'` 的工具调用拆出过程组并独立渲染，其余工具照常进过程组
 - **R9 平台槽位**：闭合枚举包括 `chat.sidebar.right`（rail + 容器外框）与 `chat.composer.left` / `chat.composer.right`（输入区左右功能区，按 order 线性挂载；宿主控制禁用态与移动端隐藏）
 - **R1 纯目录节点**：`host.ui.directory` / `ui.page({ directory:true })` 只进导航分组，不登记路由、不挂组件；`PageRegistration.directory=true`、`entry=""`；子页通过 `parent: path` 挂载
+- **插件 UI 图标（`PluginIconRef`）**：所有带 `icon` 的插件 UI 字段（surface / page / directory / toolbar action + menu item / slot）MUST 统一支持平台 `AppIcon` 名或 `asset:<web 相对 .svg>`（插件自带单色 SVG）；`asset:` MUST 在注册期校验为非空相对 `.svg`、不越界、文件存在于 `web/`，非法进 `rejected`；前端 MUST 用 CSS mask + `currentColor` 渲染以保证主题一致；插件自带图标不得要求加入平台图标库
 - **完全 DOM 逃逸允许**：插件 web 代码可直接操作 `document` / 任意浮层，平台不设沙箱或 overlay root API；平台 DOM 结构不保证稳定，插件 MUST 自行清理节点/监听器/定时器、样式隔离并跟随主题 CSS 变量；宿主卸载时仍调用 `mount` 清理函数
 - **查询 scope 分离**：`/api/extensions` 只返回 global；`/api/sessions/:id/extensions` 只返回 session（`chat.sidebar.right` + toolCards + session headerActions，按 enabled 插件 + activation 过滤）；`/api/plugins/<key>/extensions` 返回单插件完整贡献（含 `headerActions` 与 `sessionHeaderActions`）
 - **worker/extension 可选 `describe()`**：无参、无副作用、不依赖 pi/bridge、仅静态声明展示，不参与装载决策；worker 侧注册信息平台采集不到，需实际运行后看会话资源

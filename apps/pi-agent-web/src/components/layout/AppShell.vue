@@ -14,6 +14,7 @@ import { useRoute } from 'vue-router';
 import { useTheme } from '../../composables/useTheme';
 import { useIsCompact, useIsDesktop, BP } from '../../composables/useMediaQuery';
 import AppIcon from '../ui/AppIcon.vue';
+import PluginIcon from '../ui/PluginIcon.vue';
 import AppBreadcrumb from './AppBreadcrumb.vue';
 import AppDrawer from './AppDrawer.vue';
 import ToastHost from '../feedback/ToastHost.vue';
@@ -169,7 +170,7 @@ onMounted(() => {
                 :data-action-kind="row.action.kind"
                 @click="onOverflowAction(row.action)"
               >
-                <AppIcon v-if="row.action.icon" :name="row.action.icon" :size="16" />
+                <PluginIcon v-if="row.action.icon" :icon="row.action.icon" :plugin-key="row.action.key" :size="16" />
                 <span>{{ row.action.title }}</span>
                 <span v-if="badgeOf(row.action) > 0" class="header-more-badge">
                   {{ badgeOf(row.action) > 99 ? '99+' : badgeOf(row.action) }}

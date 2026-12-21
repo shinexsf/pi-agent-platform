@@ -137,7 +137,7 @@ export function init(host) {
   host.global.pages.register({ id: 'about', title: '演示页', entry: 'page' });   // → web/page.js
   // handler 收到 { method, path, query, body(原始文本), header(name) }，返回 { status?, headers?, json? | body? }
   host.global.routes.register({ method: 'GET', path: '/echo', handler: (req) => ({ json: { ok: true, query: req.query } }) });
-  host.session.surfaces.register({ id: 'hud', slot: 'chat.sidebar.right', title: 'HUD', icon: 'layers', entry: 'panel' });
+  host.session.surfaces.register({ id: 'hud', slot: 'chat.sidebar.right', title: 'HUD', icon: 'asset:icon.svg', entry: 'panel' });
   host.session.toolCards.register({ tool: 'sendFileToUser', mode: 'replace', entry: 'card' });
 }
 ```
@@ -151,6 +151,7 @@ export function init(host) {
 | 工具卡片 | `session.toolCards` | 会话级 | `web/<entry>.js` 的 `mount` |
 
 - 内置槽位：`chat.sidebar.right`（平台渲染左侧 icon 列表 + 侧栏布局容器外框；一个 surface = 一个 rail 入口 + 一块容器，内部布局由插件决定）
+- 插件 UI 图标：所有 `icon` 字段统一 `PluginIconRef`（平台 `AppIcon` 名或 `asset:<web 相对 .svg>`，如 `asset:icon.svg`）；`asset:` 引用须为存在的单色 SVG（不越界），注册期校验，前端 `PluginIcon` 以 CSS mask + currentColor 渲染
 - 托管路径：`GET /plugins/<key>/web/<file>`、`GET /plugin-page/<key>/<page>`、`GET /api/p/<key>/*`，**同源**提供
 - scoped id（`@scope/name`）：0.0.3 起 HTTP 路由 / 内部方法 / namespace / 默认工具名前缀统一用插件自声明的 `piServer.key`（如 `im` / `admin`），URL 不再 percent-encode；key 冲突装载时先登记先占、后者 degraded
 - 挂载协议：`mount(el, host)` 返回 `dispose`；关闭顺序 **停推数据 → dispose() → 移除 el**

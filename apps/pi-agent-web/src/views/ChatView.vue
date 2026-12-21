@@ -12,6 +12,7 @@ import ModelSelector from '../components/chat/ModelSelector.vue'
 import ThinkingSelector from '../components/chat/ThinkingSelector.vue'
 import ContextUsage from '../components/chat/ContextUsage.vue'
 import AppIcon from '../components/ui/AppIcon.vue'
+import PluginIcon from '../components/ui/PluginIcon.vue'
 import SlotHost from '../components/plugin/SlotHost.vue'
 import ToolbarActionButton from '../components/plugin/ToolbarActionButton.vue'
 import ToolbarCustomItem from '../components/plugin/ToolbarCustomItem.vue'
@@ -105,6 +106,7 @@ const BASE_DRAWER_TITLES: Record<BuiltinSidebarTab, string> = {
 interface SidebarSurfaceItem {
   surfaceKey: string
   pluginId: string
+  key: string
   surfaceId: string
   title: string
   icon?: string
@@ -202,6 +204,10 @@ function isKnownRailIcon(icon: string | undefined): boolean {
   return !!icon && KNOWN_RAIL_ICONS.has(icon)
 }
 
+function isAssetRailIcon(icon: string | undefined): boolean {
+  return !!icon && icon.startsWith('asset:')
+}
+
 async function loadSidebarSurfaces() {
   try {
     const sid = route.params.id as string | undefined
@@ -211,9 +217,10 @@ async function loadSidebarSurfaces() {
     const items = await listSidebarSurfaces(sid)
     const actions = await listSessionHeaderActions(sid)
     sessionHeaderActions.value = actions
-    sidebarSurfaces.value = items.map(({ pluginId, surface }) => ({
+    sidebarSurfaces.value = items.map(({ pluginId, key, surface }) => ({
       surfaceKey: `${pluginId}:${surface.id}`,
       pluginId,
+      key,
       surfaceId: surface.id,
       title: surface.title || surface.id,
       icon: surface.icon,
@@ -662,7 +669,7 @@ onUnmounted(() => {
                     :data-action-kind="row.action.kind"
                     @click="onCompactAction(row.action)"
                   >
-                    <AppIcon v-if="row.action.icon" :name="row.action.icon" :size="15" />
+                    <PluginIcon v-if="row.action.icon" :icon="row.action.icon" :plugin-key="row.action.key" :size="15" />
                     <span>{{ row.action.title }}</span>
                     <span v-if="sessionActionBadgeOf(row.action) > 0" class="header-menu-badge">
                       {{ sessionActionBadgeOf(row.action) > 99 ? '99+' : sessionActionBadgeOf(row.action) }}
@@ -781,7 +788,12 @@ onUnmounted(() => {
           :data-surface-id="item.surfaceId"
           @click="toggleSidebarSurface(item)"
         >
-          <AppIcon v-if="isKnownRailIcon(item.icon)" :name="item.icon!" :size="16" />
+          <PluginIcon
+            v-if="item.icon && (isKnownRailIcon(item.icon) || isAssetRailIcon(item.icon))"
+            :icon="item.icon"
+            :plugin-key="item.key"
+            :size="16"
+          />
           <span v-else class="rail-plugin-mark">{{ item.title.slice(0, 1) }}</span>
         </button>
       </aside>

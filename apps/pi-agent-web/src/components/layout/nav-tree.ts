@@ -24,12 +24,15 @@ export interface NavLeaf {
   path: string;
   label: string;
   icon?: string;
+  /** 图标来自插件页面时的插件 key（`asset:` 图标要用它拼 `/plugins/<key>/web/...`）。 */
+  pluginKey?: string;
 }
 
 export interface NavNode {
   path: string;
   label: string;
   icon?: string;
+  pluginKey?: string;
   order: number;
   mobileHidden: boolean;
   /** true = 纯目录一级节点（无路由；AppDrawer 渲染为分组，不渲染 router-link）。 */
@@ -103,6 +106,7 @@ export function useNavTree(): {
           path: pluginPagePath(page),
           label: page.label as string,
           ...(page.icon ? { icon: page.icon } : {}),
+          pluginKey: page.key,
         }));
       return [...builtin, ...pluginItems];
     }
@@ -122,6 +126,7 @@ export function useNavTree(): {
         path: pluginPagePath(page),
         label: page.label as string,
         ...(page.icon ? { icon: page.icon } : {}),
+        pluginKey: page.key,
       }));
   }
 
@@ -166,6 +171,7 @@ export function useNavTree(): {
         path,
         label: page.label as string,
         icon: resolveIcon('', page.icon),
+        pluginKey: page.key,
         // 插件项缺省排在内置项之后，但仍低于 200（留给未来的系统项）
         order: typeof page.order === 'number' ? 200 + page.order : 300,
         mobileHidden: false,

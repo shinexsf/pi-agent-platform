@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import type { ToolbarActionItem } from '@shinexsf/pi-plugin-types';
-import AppIcon from '../ui/AppIcon.vue';
+import PluginIcon from '../ui/PluginIcon.vue';
 import {
   activeToolbarActionKey,
   closeHeaderPanel,
@@ -103,7 +103,7 @@ onBeforeUnmount(() => {
       :aria-expanded="isExpanded"
       @click="onClick"
     >
-      <AppIcon v-if="action.icon" :name="action.icon" :size="variant === 'global' ? 18 : 16" />
+      <PluginIcon v-if="action.icon" :icon="action.icon" :plugin-key="action.key" :size="variant === 'global' ? 18 : 16" />
       <span v-else class="toolbar-action-text">{{ action.title }}</span>
       <span v-if="(badge ?? 0) > 0" class="toolbar-action-badge">
         {{ (badge ?? 0) > 99 ? '99+' : badge }}
@@ -123,7 +123,7 @@ onBeforeUnmount(() => {
         :title="item.title"
         @click="onMenuItem(item)"
       >
-        <AppIcon v-if="item.icon" :name="item.icon" :size="15" />
+        <PluginIcon v-if="item.icon" :icon="item.icon" :plugin-key="action.key" :size="15" />
         <span>{{ item.title }}</span>
       </button>
     </div>

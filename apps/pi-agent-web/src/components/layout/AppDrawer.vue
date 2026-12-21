@@ -10,7 +10,7 @@
  */
 import { computed, onBeforeUnmount, watch } from 'vue';
 import { useRoute } from 'vue-router';
-import AppIcon from '../ui/AppIcon.vue';
+import PluginIcon from '../ui/PluginIcon.vue';
 import { useNavTree, type NavNode, isWithin } from './nav-tree';
 import { useIsCompact, useIsDesktop } from '../../composables/useMediaQuery';
 
@@ -103,7 +103,7 @@ onBeforeUnmount(() => {
             :class="{ 'is-active': isNodeActive(node) }"
             :title="node.label"
           >
-            <AppIcon :name="node.icon ?? 'folder'" :size="17" />
+            <PluginIcon :icon="node.icon ?? 'folder'" :plugin-key="node.pluginKey" :size="17" />
             <span class="drawer-item-label">{{ node.label }}</span>
           </div>
           <router-link
@@ -115,7 +115,7 @@ onBeforeUnmount(() => {
             :style="isNodeActive(node) ? { viewTransitionName: 'nav-active' } : undefined"
             @click="close"
           >
-            <AppIcon :name="node.icon ?? 'agents'" :size="17" />
+            <PluginIcon :icon="node.icon ?? 'agents'" :plugin-key="node.pluginKey" :size="17" />
             <span class="drawer-item-label">{{ node.label }}</span>
           </router-link>
 
@@ -129,7 +129,7 @@ onBeforeUnmount(() => {
               :aria-current="isLeafActive(leaf.path) ? 'page' : undefined"
               @click="close"
             >
-              <AppIcon v-if="leaf.icon" :name="leaf.icon" :size="14" />
+              <PluginIcon v-if="leaf.icon" :icon="leaf.icon" :plugin-key="leaf.pluginKey" :size="14" />
               <span class="drawer-item-label">{{ leaf.label }}</span>
             </router-link>
           </template>

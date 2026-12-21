@@ -89,7 +89,7 @@ flowchart LR
 
 | # | 装载点 | 扩展点 | 注册调用 |
 |---|---|---|---|
-| R1 | server | 页面（**菜单 + 路由一次注册**） | `host.ui.page({ path, label, icon, component })` |
+| R1 | server | 页面（**菜单 + 路由一次注册**） | `host.ui.page({ path, label, icon, component })`（`icon?: PluginIconRef`） |
 | R2 | server | HTTP 路由（段级模式） | `host.http.route({ method, path, handler })` |
 | R3 | server | 反向方法（worker → master） | `host.methods.handle(name, fn)` |
 | R4 | server | 表迁移 | `host.db.migrate(name, ddl)` |
@@ -120,7 +120,7 @@ worker / extension facet 的默认导出可提供无参、无副作用的 `descr
 ```ts
 type ToolbarActionKind = 'navigate' | 'panel' | 'modal' | 'command' | 'menu' | 'custom'
 interface ToolbarActionDefinition {
-  id: string; title: string; icon?: string
+  id: string; title: string; icon?: PluginIconRef
   kind: ToolbarActionKind
   path?: string                 // navigate 必填，以 / 开头（仅 global）
   component?: string           // panel / modal / command 必填 → web/<component>.js
@@ -131,6 +131,8 @@ interface ToolbarActionDefinition {
   activation?: 'plugin' | 'always'       // 仅 session 注册有效；缺省 plugin
 }
 ```
+
+- **插件 UI 图标（`PluginIconRef`）**：所有带 `icon` 字段的插件 UI（rail `surface.icon`、`ui.page` / `ui.directory`、`ToolbarActionDefinition.icon` 与 `menu.items[].icon`、`slot.icon`）统一支持平台 `AppIcon` 已知图标名或 `asset:<web 下相对 .svg>`（如 `asset:icon.svg`，引用插件自带单色 SVG）。`asset:` 在注册期由 core 的 `validateIconRef` 校验（非空相对路径 / `.svg` / 不越界 / 文件存在于 `web/`），非法注册进 `rejected`；前端 `components/ui/PluginIcon.vue` 以 CSS mask + `currentColor` 渲染，自动跟随文字颜色与明暗主题。插件自带图标不再需要进平台 `AppIcon` 图标库；`toolCard` / `messageRenderer` / `kind:'custom'` 组件本身可任意 DOM/SVG，不受此字段限制。
 
 - **kind 语义**
   - `navigate`：跳 SPA 路由；**仅允许管理页 global 注册**，session 注册（含 menu 子项）直接 `rejected`
@@ -178,7 +180,7 @@ interface ToolbarActionDefinition {
 - **宿主插件自己装载**：插件空间槽位（作用域 `global`）进 `GET /api/extensions` 的 `surfaces`，每项带**服务端生成的 `url`**（`/plugins/<key>/web/<component>.js?v=<rev>`）。消费方直接 `import(url)`，平台不渲染、也不许消费方自己拼路径
 - 装载失败必须隔离：一个提供方崩了不能把宿主页打白（宿主 `try/catch` + 区块内错误），卸载时 MUST 调 `mount` 返回的清理函数
 - 与内置路由冲突时插件页**不抢**：退回到 `/plugin-page/<key>/<pageId>` 兜底路径
-- **纯目录一级节点**：`host.ui.directory({ path, label, icon?, order? })`（等价 `ui.page({ ..., directory: true })`）只进导航分组，不登记路由、不挂组件；`PageRegistration.directory = true`、`entry = ''`；子页用 `parent: '/dir-path'` 挂到它下面；前端 `syncPluginRoutes` 跳过目录节点，`nav-tree` 渲染为分组标题（非 router-link），二级菜单项支持 `icon`（`ui.page({ icon })` 进入 `NavLeaf.icon`）
+- **纯目录一级节点**：`host.ui.directory({ path, label, icon?, order? })`（等价 `ui.page({ ..., directory: true })`）只进导航分组，不登记路由、不挂组件；`PageRegistration.directory = true`、`entry = ''`；子页用 `parent: '/dir-path'` 挂到它下面；前端 `syncPluginRoutes` 跳过目录节点，`nav-tree` 渲染为分组标题（非 router-link），二级菜单项支持 `icon`（`ui.page({ icon })` 进入 `NavLeaf.icon`，支持 `PluginIconRef`）
 - **工具卡折叠例外**：`toolCard` 注册可声明 `fold: 'never'`（缺省不设 = 可折叠）；`processGroup.ts` 在构建展示项时把匹配规则 `fold === 'never'` 的工具调用从过程组拆出为独立 `ToolDisplayItem`（`StandaloneToolBlock.vue`），默认内置工具卡不提供例外；`fold` 仅允许 `'never'`
 - **插件页面基础 CSS**：全局 `style.css` 提供 `.plugin-page` 下的轻量基础类（`.plugin-page-header` / `-title` / `-subtitle` / `-section` / `-section-title` / `-card` / `-stack` / `-grid` / `-empty` / `-btn` / `-btn--primary` / `-input` / `-muted`），插件页面可直接使用（只依赖平台主题变量）
 - 作用域分两层：**全局** = R1–R4（server facet 的页面/菜单、HTTP、反向方法、表迁移）、R11 管理页 `headerActions` 与插件空间 surfaces；**会话级**（默认按 `AgentConfig.plugins` 过滤）= R5–R8（worker/extension facet）、R9 平台槽位、R10 工具卡、R11 会话页 `sessionHeaderActions`、R12 消息渲染器、插件 skills，以及动作的 `tool` 面（工具描述符随 spawn 下发）。动作的 reverse / service / http 与 bus / services 属于 server 进程全局资源

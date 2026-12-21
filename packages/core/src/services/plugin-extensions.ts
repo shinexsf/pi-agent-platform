@@ -129,6 +129,8 @@ export interface PluginRuntimeDeps {
 }
 
 interface PluginRuntimeEntry {
+  /** 插件包目录（`host.dir`，用于校验 `asset:` 图标等静态资产；dispose 时随 entry 清掉）。 */
+  dir: string;
   extensions: PluginExtensions;
   /** 已注册端点（handler 不序列化，只留在这里）。 */
   routes: RouteRegistration[];
@@ -269,6 +271,7 @@ function entryFor(id: string): PluginRuntimeEntry {
   let entry = store.get(id);
   if (!entry) {
     entry = {
+      dir: '',
       extensions: emptyExtensions(),
       routes: [],
       disposers: [],
@@ -346,6 +349,8 @@ function registerMenu(pluginId: string, def: MenuRegistration): Disposer {
   if (!def || typeof def.id !== 'string' || !def.id) return reject(pluginId, 'menu', '?', 'id 必须是非空字符串');
   if (typeof def.label !== 'string' || !def.label) return reject(pluginId, 'menu', def.id, 'label 必须是非空字符串');
   if (typeof def.page !== 'string' || !def.page) return reject(pluginId, 'menu', def.id, 'page 必须指向本插件的页面 id');
+  const menuIconErr = validateIconRef(entryFor(pluginId).dir, def.icon, 'icon');
+  if (menuIconErr) return reject(pluginId, 'menu', def.id, menuIconErr);
   if (def.parent !== undefined && !MENU_PARENTS.has(def.parent)) {
     return reject(pluginId, 'menu', def.id, `parent 只开放 ${[...MENU_PARENTS].join('/')}，收到 ${String(def.parent)}`);
   }
@@ -365,6 +370,8 @@ function registerPage(pluginId: string, def: PageRegistration): Disposer {
     return reject(pluginId, 'page', def.id, 'entry 必须是文件名');
   }
   if (def.directory && typeof def.path !== 'string') return reject(pluginId, 'page', def.id, 'directory 必须有 path');
+  const pageIconErr = validateIconRef(entryFor(pluginId).dir, (def as PageRegistration & { icon?: unknown }).icon, 'icon');
+  if (pageIconErr) return reject(pluginId, 'page', def.id, pageIconErr);
   if (pageIds.has(def.id)) return reject(pluginId, 'page', def.id, '页面 id 已被其他插件占用');
   pageIds.add(def.id);
   entry.pages.push(def.directory ? { ...def, entry: '' } : def);
@@ -398,6 +405,27 @@ function componentFileExists(dir: string, component: unknown): component is stri
   return existsSync(path.join(dir, 'web', `${component}.js`));
 }
 
+/**
+ * 统一校验插件 UI 的 `icon` 引用：AppIcon 名保持宽松；`asset:<web 相对 .svg>`
+ * 必须是合法相对路径、不得越界、文件存在（单色 SVG，平台用 CSS mask 渲染）。
+ */
+function validateIconRef(dir: string, value: unknown, field = 'icon'): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || !value.trim()) return `${field} 必须是非空字符串`;
+  if (!value.startsWith('asset:')) return undefined;
+  const rel = value.slice('asset:'.length).trim();
+  if (!rel || rel.startsWith('/') || rel.includes('..') || !/\.svg$/i.test(rel)) {
+    return `${field} asset 必须是非空相对 .svg 路径（如 asset:icon.svg），收到 ${value}`;
+  }
+  const webRoot = path.resolve(dir, 'web');
+  const iconFile = path.resolve(webRoot, rel);
+  if (!iconFile.startsWith(webRoot + path.sep)) return `${field} 路径越界：${value}`;
+  if (!existsSync(iconFile) || !statSync(iconFile).isFile()) {
+    return `${field} 文件不存在：web/${rel}`;
+  }
+  return undefined;
+}
+
 /** 校验一条菜单项（kind 只能是 navigate/panel/modal/command）。 */
 function validateToolbarActionItem(
   dir: string,
@@ -409,9 +437,8 @@ function validateToolbarActionItem(
   const def = item as Partial<ToolbarActionItem>;
   if (typeof def.id !== 'string' || !def.id) return `items[${index}].id 必须是非空字符串`;
   if (typeof def.title !== 'string' || !def.title) return `items[${index}].title 必须是非空字符串`;
-  if (def.icon !== undefined && (typeof def.icon !== 'string' || !def.icon)) {
-    return `items[${index}].icon 必须是非空字符串`;
-  }
+  const itemIconErr = validateIconRef(dir, def.icon, `items[${index}].icon`);
+  if (itemIconErr) return itemIconErr;
   if (!isToolbarItemKind(def.kind)) {
     return `items[${index}].kind 只能是 navigate/panel/modal/command，收到 ${String(def.kind)}`;
   }
@@ -456,7 +483,8 @@ function validateToolbarAction(
   const a = def as Partial<ToolbarActionDefinition>;
   if (typeof a.id !== 'string' || !a.id) return 'id 必须是非空字符串';
   if (typeof a.title !== 'string' || !a.title) return 'title 必须是非空字符串';
-  if (a.icon !== undefined && (typeof a.icon !== 'string' || !a.icon)) return 'icon 必须是非空字符串（可省略，省略时宿主渲染文字按钮）';
+  const actionIconErr = validateIconRef(dir, a.icon, 'icon');
+  if (actionIconErr) return actionIconErr;
   if (a.order !== undefined && (typeof a.order !== 'number' || !Number.isFinite(a.order))) return 'order 必须是有限数字';
   if (a.compact !== undefined && (typeof a.compact !== 'string' || !TOOLBAR_COMPACT_VALUES.has(a.compact))) {
     return `compact 只能是 inline/menu/hide，收到 ${String(a.compact)}`;
@@ -551,6 +579,8 @@ function registerSurface(pluginId: string, dir: string, def: SurfaceRegistration
   if (!platformSlot && def.activation !== undefined) {
     return reject(pluginId, 'surface', def.id, '插件空间槽位不支持 activation（仅会话级扩展点）');
   }
+  const surfaceIconErr = validateIconRef(dir, def.icon, 'icon');
+  if (surfaceIconErr) return reject(pluginId, 'surface', def.id, surfaceIconErr);
   if (typeof def.entry !== 'string' || !def.entry) return reject(pluginId, 'surface', def.id, 'entry 必须是文件名');
   const key = `${def.slot}::${def.id}`;
   if (surfaceIds.has(key)) return reject(pluginId, 'surface', def.id, `槽位 ${def.slot} 内已有同名挂载点`);
@@ -845,6 +875,8 @@ function buildHost(plugin: LoadedPlugin, phase: 'register' | 'init'): PluginHost
       if (!def.directory && (typeof def.component !== 'string' || !def.component)) {
         return reject(id, 'page', def.path, '非目录页面必须给 component');
       }
+      const pageIconErr = validateIconRef(dir, def.icon, 'icon');
+      if (pageIconErr) return reject(id, 'page', def.path, pageIconErr);
       // 组件名即页面 id：`/im/channels` → 页面 id 由插件内部 key + 路径派生，避免跨插件撞车。
       const pageId = `${key}${def.path}`;
       const pageDisposer = registerPage(id, {
@@ -1448,6 +1480,7 @@ export async function loadPluginExtensions(snapshot: PluginSnapshot, deps: Plugi
     if (plugin.status !== 'active') continue;
     const id = plugin.entry.id;
     pluginKeyById.set(id, plugin.key);
+    entryFor(id).dir = plugin.entry.dir;
     entryFor(id).static = staticInfoFor(plugin);
 
     if (plugin.facets.web) {

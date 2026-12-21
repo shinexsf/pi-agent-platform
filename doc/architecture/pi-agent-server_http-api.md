@@ -111,7 +111,7 @@ interface SessionContextDTO {
 
 **两类信息别弄混**：`/api/plugins*` 是**静态安装/装载事实**（只读，不含运行期注册项）；页面/路由/槽位/工具卡/通知等运行期贡献全部从下面的 `extensions` / `p` 端点拿。
 
-**身份约定**：插件 id 是完整 npm 包名（如 `@shinexsf/plugin-im`），`key` 是插件自声明的 `piServer.key`（如 `im`）。路由前缀、资源 URL、方法/服务/bus 前缀、默认工具名一律用 `<key>`；`/api/extensions` 与插件 DTO 同时带 `pluginId`（或 `id`）与 `key`。所有插件只来自 registry（`source: npm | local`），平台包不携带随包插件。
+**身份约定**：插件 id 是完整 npm 包名（如 `@shinexsf/plugin-im`），`key` 是插件自声明的 `piServer.key`（如 `im`）。路由前缀、资源 URL、方法/服务/bus 前缀、默认工具名一律用 `<key>`；`/api/extensions` 与插件 DTO 同时带 `pluginId`（或 `id`）与 `key`。插件扩展项里的 `icon` 字段统一为 `PluginIconRef`（平台 `AppIcon` 名或 `asset:<web 相对 .svg>`，原样透传；服务端注册时校验 `asset:` 文件存在/不越界），前端按插件 `key` 拼 `/plugins/<key>/web/<file>` 渲染。所有插件只来自 registry（`source: npm | local`），平台包不携带随包插件。
 
 | 端点 | 方法 | 说明 |
 |---|---|---|

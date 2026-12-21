@@ -160,6 +160,19 @@ export interface ResolvedPlugin {
  */
 export type ExtensionActivation = 'plugin' | 'always';
 
+/**
+ * 插件 UI 图标引用。
+ *
+ * 两种写法：
+ * - 平台 `AppIcon` 已知图标名（如 `templates` / `bell` / `settings`）；
+ * - `asset:<web 下相对 .svg>`（如 `asset:icon.svg`）引用插件自带的单色 SVG（`web/icon.svg`），
+ *   平台以 CSS mask 渲染并跟随 `currentColor`（主题自适应）—— 这是插件自带图标的首选方式。
+ *
+ * 适用于页面/目录、rail surface、toolbar action / menu item 等所有插件 UI 的 `icon` 字段；
+ * `asset:` 引用在注册时校验文件存在且不得越界。
+ */
+export type PluginIconRef = string;
+
 /** 插件向宿主注册的 UI 槽位（= 一个完整界面入口：按钮 + 打开后的内容）。 */
 export interface SurfaceRegistration {
   /** 槽位标识，同槽位内唯一；重复注册后者被拒绝。 */
@@ -168,8 +181,8 @@ export interface SurfaceRegistration {
   /** 浏览器入口文件名（不含 `.js`），对应 `web/<entry>.js`。 */
   entry: string;
   title: string;
-  /** 图标标识，由宿主解析；缺省时宿主用默认图标。 */
-  icon?: string;
+  /** 图标引用（见 `PluginIconRef`）；缺省或未知时 rail 回退渲染 title 首字。 */
+  icon?: PluginIconRef;
   /** 同一槽位内的排序，小者靠前。 */
   order?: number;
   /** 生效时机（仅平台空间 / 会话作用域槽位有效；缺省 `plugin`）。 */
@@ -186,7 +199,8 @@ export interface SurfaceRegistration {
 export interface MenuRegistration {
   id: string;
   label: string;
-  icon?: string;
+  /** 图标引用（见 `PluginIconRef`）：平台 AppIcon 名或 `asset:<web 相对 .svg>`。 */
+  icon?: PluginIconRef;
   /** 一级菜单按此排序，小者靠前；缺省排在内置项之后。 */
   order?: number;
   /** 二级挂载点；本期只开放 `config`。 */
@@ -636,7 +650,8 @@ export interface ToolbarActionItem {
   /** 同一菜单内唯一。 */
   id: string;
   title: string;
-  icon?: string;
+  /** 图标引用（见 `PluginIconRef`）：平台 AppIcon 名或 `asset:<web 相对 .svg>`。 */
+  icon?: PluginIconRef;
   kind: ToolbarActionItemKind;
   /** navigate 必填（仅管理页 global；session 不允许 navigate）。 */
   path?: string;
@@ -660,7 +675,8 @@ export interface ToolbarActionDefinition {
   /** 悬停提示 / 无障碍标签 / 无图标时的文字按钮。 */
   title: string;
   /** 图标标识（`AppIcon` 的名字）；省略时宿主渲染文字按钮。 */
-  icon?: string;
+  /** 图标引用（见 `PluginIconRef`）：平台 AppIcon 名或 `asset:<web 相对 .svg>`。 */
+  icon?: PluginIconRef;
   kind: ToolbarActionKind;
   /** navigate 必填，以 `/` 开头；其他 kind 不可给。 */
   path?: string;
@@ -928,7 +944,8 @@ export interface DirectoryDefinition {
   /** 分组路径键（以 `/` 开头），如 `/tools`；本身不登记路由。 */
   path: string;
   label: string;
-  icon?: string;
+  /** 图标引用（见 `PluginIconRef`）：平台 AppIcon 名或 `asset:<web 相对 .svg>`。 */
+  icon?: PluginIconRef;
   order?: number;
 }
 
@@ -937,7 +954,8 @@ export interface PageDefinition {
   /** 路由路径（或目录分组键），以 `/` 开头。 */
   path: string;
   label: string;
-  icon?: string;
+  /** 图标引用（见 `PluginIconRef`）：平台 AppIcon 名或 `asset:<web 相对 .svg>`。 */
+  icon?: PluginIconRef;
   /** 排序，小者靠前。 */
   order?: number;
   /**
@@ -967,7 +985,8 @@ export interface SlotDefinition {
   /** 同槽位内唯一。 */
   id: string;
   title?: string;
-  icon?: string;
+  /** 图标引用（见 `PluginIconRef`）：平台 AppIcon 名或 `asset:<web 相对 .svg>`。 */
+  icon?: PluginIconRef;
   order?: number;
   component: string;
   /** 生效时机（仅平台空间 / 会话作用域槽位有效；缺省 `plugin`）。 */

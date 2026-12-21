@@ -14,7 +14,7 @@ EOF
 cat > server/index.js <<'EOF'
 export default {
   init(host) {
-    host.ui.page({ path: '/my-plugin', label: '我的插件', icon: 'plug', component: 'page' });
+    host.ui.page({ path: '/my-plugin', label: '我的插件', icon: 'templates', component: 'page' });
   },
 };
 EOF
@@ -90,10 +90,10 @@ my-plugin/
 export default {
   init(host) {
     // R1 页面：菜单与路由一次注册（菜单由路由推出，不要分别注册）
-    host.ui.page({ path: '/im/channels', label: 'IM 渠道', icon: 'chat', component: 'channels', order: 10 });
+    host.ui.page({ path: '/im/channels', label: 'IM 渠道', icon: 'im', component: 'channels', order: 10 });
 
     // 只登记路由、不占导航项（入口在别处，例如顶栏面板里的「查看全部」）
-    host.ui.page({ path: '/im/all', label: 'IM', icon: 'chat', component: 'all', nav: false });
+    host.ui.page({ path: '/im/all', label: 'IM', icon: 'im', component: 'all', nav: false });
 
     // R9 右侧 sidebar 布局容器（平台空间，当前仅 chat.sidebar.right）：平台渲染 rail 入口 + 容器外框
     host.ui.slot({ slot: 'chat.sidebar.right', id: 'my-panel', title: '我的面板', component: 'panel' });
@@ -283,12 +283,17 @@ export function mount(el, host) {
 // web/index.js —— 由 server 进程执行（无 window/document），只注册 UI 元数据
 export function register(host) {
   host.session.surfaces.register({
-    id: 'demo.sidebar', slot: 'chat.sidebar.right', entry: 'panel', title: '演示', order: 30,
+    id: 'demo.sidebar', slot: 'chat.sidebar.right', entry: 'panel', title: '演示', icon: 'asset:icon.svg', order: 30,
   });
 }
 ```
 
 `chat.sidebar.right` 是一个**布局容器**：平台渲染左侧 icon 列表与 sidebar 外框（桌面停靠挤压 / 移动端覆盖 + 左侧 icon 列表），面板内部要几个 tabs / 视图/多列由插件自己决定；旧槽位 `chat.rail.right` 已移除（不做兼容）。一个 surface 用 `(pluginId + surface.id)` 精确区分，同一插件可以注册多个入口。
+
+**插件 UI 图标引用（`PluginIconRef`）**：所有带 `icon` 字段的插件 UI（`surface.icon`、`ui.page` / `ui.directory` 的 `icon`、`ToolbarActionDefinition.icon` 与 `menu.items[].icon`、以及 `slot.icon`）统一支持两种写法：
+① 平台 `AppIcon` 已知图标名（如 `templates`、`tools`、`sessions`、`bell`、`settings`，以 `AppIcon.vue` / `KNOWN_RAIL_ICONS` 为准）；
+② `asset:<web 下相对 .svg>`（如 `asset:icon.svg`）引用插件自带的单色 SVG（`web/icon.svg`），宿主以 CSS mask + `currentColor` 渲染，自动跟随文字颜色与明暗主题（插件自带图标的首选方式，不依赖平台图标库）。
+`asset:` 引用在注册时严格校验：非空相对路径、`.svg` 扩展名、不得越界、文件必须存在于 `web/`，否则注册项进 `rejected`；前端统一由 `components/ui/PluginIcon.vue` 渲染（AppIcon 名 → `AppIcon`；`asset:` → CSS mask + `currentColor`）。rail 缺省或未知时回退渲染 `title` 首字。`toolCard` / `messageRenderer` / `kind:'custom'` 的组件本身可以任意 DOM/SVG，不受此图标字段限制；插件空间 slot 的 `icon` 由宿主插件消费（平台只校验/透传）。
 
 **activation**：平台空间槽位、工具卡、session headerAction 可声明 `activation: 'plugin' | 'always'`（缺省 `plugin`）。`plugin` 按插件是否在该会话/agent 的 `config.plugins` 里过滤；`always` 跳过会话启用列表，所有会话都挂载，但插件 registry 未装载 / kill switch 时仍然没有贡献（总闸优先）。插件空间槽位与 global headerAction 不接受 activation。
 
@@ -640,7 +645,8 @@ REST：
 | 插件列表里没有、也没有报错 | 插件必须登记到 `pluginsDir` 的 `registry.json`（`plugin install` / `plugin add`）；实例读的是别的 `PI_SERVER_PLUGINS_DIR` 时看不到 |
 | `degraded`：`apiVersion` 不匹配 | `package.json` 的 `piServer.apiVersion` 与平台不一致（版本号写对了才能被装载） |
 | `degraded`：`key` 缺失/非法/冲突 | 必须在 `package.json` 的 `piServer.key` 声明合法内部 key；同 key 冲突时按 registry 顺序先登记先占，后者被判 degraded（reason 写明 owner） |
-| 注册项进了 `rejected` | 重名 / 未定义槽位 / `*` 位置不合法 / web 入口文件不存在 —— 原因字段写清了 |
+| 注册项进了 `rejected` | 重名 / 未定义槽位 / `*` 位置不合法 / web 入口文件不存在 / `asset:` 图标缺失、越界或非 `.svg` —— 原因字段写清了 |
+| 插件图标显示成首字或告警图标 | rail 缺省/未知回退 `title` 首字；非 asset 的未知 `icon` 会走 `AppIcon` fallback | 用插件自带 `web/icon.svg` + `icon: 'asset:icon.svg'`（首选）或平台 `AppIcon` 已知名；检查 `/api/plugins/<key>/extensions` 的 `rejected` |
 | 改了代码没生效 | 插件**代码**变化不会被文件监听捕获，跑 `pi-server plugin reload`；worker/pi 扩展还要等下次 spawn。浏览器侧的 `web/*.js` 不用管缓存（`?v=<rev>` 自动变），但要刷新页面才会重新挂载 |
 | 改了代码没生效（**dev 实例**） | `plugin reload` 这条 CLI **默认打打包实例**，不是你的 dev 端口 —— dev 要 `curl -X POST :3000/api/extensions/reload`（或重启 dev）。官方/本机插件的 `server` facet 跑的是**构建产物**，改 `server/src/*.ts` 后在对应插件仓重新构建（官方仓 `npm run build` / 本机仓 `npm run build:web`），否则旧代码会拿新签名静默失败 |
 | 发布了事件但对方没收到 | 先看 `/api/runtime/interop`：① topic 不在表里 = 你没 `declare`（或前缀不是自己 key → `invalid-topic`）；② 你在表里、订阅数 0 = 没人订阅（正常态）；③ 对方侧 `pending > 0` = 它比你先装载，等你 `declare` 后自动接上 |
