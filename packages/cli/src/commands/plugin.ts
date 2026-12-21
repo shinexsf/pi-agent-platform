@@ -62,7 +62,7 @@ interface PackageJsonLike {
   dependencies?: Record<string, string>;
   peerDependencies?: Record<string, string>;
   peerDependenciesMeta?: Record<string, { optional?: boolean }>;
-  piServer?: { apiVersion?: string; key?: string; requires?: { plugins?: Record<string, string> } };
+  piServer?: { apiVersion?: string; key?: string };
 }
 
 function readPackageJson(dir: string): PackageJsonLike | null {
@@ -100,7 +100,7 @@ function installDependencies(dir: string, pkg: PackageJsonLike): boolean {
 /**
  * 2) 为 pi 原生插件依赖建链接（不装副本）。
  *
- * 目标不存在 → 记为 missing（由 requires.plugins 校验报告），不阻断安装。
+ * 目标不存在 → 记为 missing（仅安装提示；平台不代管 pi 原生扩展依赖），不阻断安装。
  */
 function linkPeerPlugins(dir: string, pkg: PackageJsonLike): { linked: string[]; missing: string[] } {
   const linked: string[] = [];

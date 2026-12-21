@@ -8,18 +8,25 @@
  *   真正渲染发生在浏览器；组件本体是 `mount(el, host)`，与本模块无关。
  * - `worker/`、`extension/` 由 worker 侧按 spawn 参数装载，也不在本模块
  *
- * 四条硬规则（本模块是它们的唯一执行点）：
- * 1. **每个注册/订阅返回 disposer**，按插件 id 记账；重载/卸载时统一撤除，撤完断言归零
+ * 本模块同时是 server 侧 **PluginRuntimeRegistry 统一运行期注册中心**：
+ * 按 pluginId 管理 UI/routes/actions/services/bus/反向方法/静态信息/`describe()` 声明/
+ * rejected/registerError/disposer 账本；`disposePlugin()` 一把清完（含反向方法表）。
+ *
+ * 约定（硬规则在生命周期上执行）：
+ * 1. **每个注册/订阅返回 disposer**，按插件 id 记账；重载/卸载统一撤除并清理外部表
  * 2. **宿主能力面真正可达**：插件拿到的 `host` 是入口实现的 `HostApi`
  *    （八个能力面 + `events` 出口 + `dataDir` 可写目录）—— 不是声明了却没人传的空接口
  * 3. **无效注册一律进 `rejected`**，绝不静默丢弃
  * 4. 插件 HTTP 端点走唯一一条分发路由（Hono 路由表首次请求后冻结）
+ * 5. **注册只发生在 `init()/register()`**，不做运行期动态注册（顶层零副作用约定；
+ *    不再用 `registrationCount()` 断言拦截）
+ * 6. worker / extension facet 只有 bridge；可选 `describe()` 是纯静态声明，仅展示
  *
  * **两套命名空间都是正式契约，不是过渡别名**：
  * - `global.*`（menus / pages / routes）与会话无关，是全局 chrome
  * - `session.*`（surfaces / toolCards）只对会话有意义
  * 它们定义在 `@shinexsf/pi-plugin-types` 的 `PluginRegistrationHost` 上，
- * 所有随包插件都在用（例如 `html-showcase` 注册 `host.session.surfaces`）。别当遗留删掉。
+ * 官方 / 本机插件仍可用（例如 `preview` 的 `web/index.js` 注册 `host.session.surfaces`）。别当遗留删掉。
  */
 
 import { existsSync, statSync } from 'node:fs';
@@ -45,6 +52,10 @@ import {
   type PluginActionContext,
   type PluginActionDefinition,
   type PluginSessionsApi,
+  type ExtensionFacetDescribe,
+  type WorkerFacetDescribe,
+  type PluginFacetName,
+  type FacetEntryPoint,
 } from '@shinexsf/pi-plugin-types';
 import type { HostApi } from '../host-api.js';
 import { PLUGIN_SLOT_NAMES, isPlatformSlotName, isPluginNamespaceSlotName } from '../plugins/constants.js';
@@ -52,6 +63,9 @@ import { childLogger } from '../logger.js';
 import { validateParams } from '@pi-agent-platform/ipc-protocol';
 import { getPluginSnapshot } from './plugins.js';
 import type { LoadedPlugin, PluginSnapshot } from './plugins.js';
+import type { ActionInfo, ActionToolDescriptor } from './plugin-actions.js';
+import type { TopicInfo } from './event-bus.js';
+import type { ServiceInfo } from './plugin-services.js';
 
 const logger = childLogger('plugin-extensions');
 
@@ -59,6 +73,8 @@ const logger = childLogger('plugin-extensions');
 const REGISTER_TIMEOUT_MS = 5_000;
 /** `dispose()` 的等待上限：平台不等、不重试、不校验结果，但不让插件挂住重载。 */
 const DISPOSE_TIMEOUT_MS = 3_000;
+/** 可选 `describe()` 静态声明的调用上限。 */
+const DESCRIBE_TIMEOUT_MS = 3_000;
 
 const MENU_PARENTS = new Set(['config']);
 const TOOL_MODES = new Set(['replace', 'regions']);
@@ -92,6 +108,8 @@ export interface PluginRuntimeDeps {
     kind: 'plugin',
     handlers: Record<string, ReverseMethodHandler>,
   ): void;
+  /** 卸载/回滚时整组撤销某插件的反向方法（缺省时由入口侧按空组覆盖兼容）。 */
+  unregisterService?(source: `plugin:${string}`): void;
   /**
    * R4 台账：插件登记过一次迁移就记一笔（卸载时 CLI 用它列出"留下的表"）。
    * 存储方式由入口决定（内核不管表结构），默认不记。
@@ -118,6 +136,50 @@ interface PluginRuntimeEntry {
   methods: Record<string, ReverseMethodHandler>;
   /** 已打过的一次性 warn（避免每次调用刷屏）。 */
   warned: Set<string>;
+  /** 静态包信息（装载时从快照抄入；统一注册中心查询面用）。 */
+  static: PluginRuntimeStaticInfo | null;
+  /** worker / extension facet 的可选 describe() 声明结果（纯展示元数据）。 */
+  declared: PluginDeclaredInfo;
+  /** 本插件当前已 flush 到 master 反向分发表的方法全名。 */
+  reverseMethods: string[];
+}
+
+/** 平台统一运行期注册中心里的「静态包信息」片段。 */
+export interface PluginRuntimeStaticInfo {
+  facets: Partial<Record<PluginFacetName, boolean>>;
+  declaredFacets: PluginFacetName[];
+  loadedFacets: PluginFacetName[];
+  skillPaths: string[];
+  entryPoints: Partial<Record<PluginFacetName, FacetEntryPoint>>;
+  workerPath?: string;
+  extensionPath?: string;
+  /** 动作工具描述符（查询时从统一 actions 表取，见 `getPluginRuntimeContributions`）。 */
+  actionDescriptors: ActionToolDescriptor[];
+}
+
+/** worker / extension facet 的可选 describe() 声明（展示用，非运行期实际注册）。 */
+export interface PluginDeclaredInfo {
+  worker?: WorkerFacetDescribe;
+  extension?: ExtensionFacetDescribe;
+  errors?: Partial<Record<'worker' | 'extension', string>>;
+}
+
+/** 统一运行期注册中心对单个插件的完整查询结果。 */
+export interface PluginRuntimeContributions {
+  pluginId: string;
+  key: string;
+  loaded: boolean;
+  extensions: PluginExtensions;
+  interop: {
+    topics: TopicInfo[];
+    services: ServiceInfo[];
+  };
+  actions: ActionInfo[];
+  reverseMethods: string[];
+  static: PluginRuntimeStaticInfo | null;
+  declared: PluginDeclaredInfo;
+  rejected: RejectedRegistration[];
+  registerError?: string;
 }
 
 const store = new Map<string, PluginRuntimeEntry>();
@@ -199,6 +261,9 @@ function entryFor(id: string): PluginRuntimeEntry {
       disposeHooks: [],
       methods: {},
       warned: new Set(),
+      static: null,
+      declared: {},
+      reverseMethods: [],
     };
     store.set(id, entry);
   }
@@ -239,24 +304,6 @@ export function extensionSummary(): ExtensionSummary {
     total.disposers += entry.disposers.length;
   }
   return { plugins: store.size, ...total, imports: importCounter };
-}
-
-/**
- * 当前注册项总数 —— 零副作用断言与"重载后回到基线"都用它。
- * 只统计**有效注册项**（`rejected` 不算：它们不占任何索引）。
- */
-export function registrationCount(): number {
-  let total = 0;
-  for (const entry of store.values()) {
-    total +=
-      entry.extensions.menus.length +
-      entry.extensions.pages.length +
-      entry.extensions.headerActions.length +
-      entry.extensions.surfaces.length +
-      entry.extensions.toolCards.length +
-      entry.routes.length;
-  }
-  return total;
 }
 
 /** 硬重置（不调插件 `dispose()`）：测试与进程退出用。 */
@@ -338,7 +385,7 @@ function registerHeaderAction(pluginId: string, dir: string, def: HeaderActionDe
 function registerSurface(pluginId: string, dir: string, def: SurfaceRegistration): Disposer {
   const entry = entryFor(pluginId).extensions;
   if (!def || typeof def.id !== 'string' || !def.id) return reject(pluginId, 'surface', '?', 'id 必须是非空字符串');
-  // 槽位名两空间：平台空间（闭合枚举，平台渲染 chrome）与插件空间（`<pluginId>.<name>`，
+  // 槽位名两空间：平台空间（闭合枚举，平台渲染 chrome）与插件空间（`<key>.<name>`，
   // 由某个插件当宿主时定义语义）。插件空间只判形态，不判前缀插件是否存在。
   const platformSlot = isPlatformSlotName(def.slot);
   const pluginSlot = isPluginNamespaceSlotName(def.slot);
@@ -347,7 +394,7 @@ function registerSurface(pluginId: string, dir: string, def: SurfaceRegistration
       pluginId,
       'surface',
       def.id,
-      `invalid-slot-name：槽位名 ${String(def.slot)} 既不是平台空间（${PLUGIN_SLOT_NAMES.join(', ')}），也不是插件空间的 <pluginId>.<name>`,
+      `invalid-slot-name：槽位名 ${String(def.slot)} 既不是平台空间（${PLUGIN_SLOT_NAMES.join(', ')}），也不是插件空间的 <key>.<name>`,
     );
   }
   if (typeof def.entry !== 'string' || !def.entry) return reject(pluginId, 'surface', def.id, 'entry 必须是文件名');
@@ -709,7 +756,7 @@ function buildHost(plugin: LoadedPlugin, phase: 'register' | 'init'): PluginHost
     },
     services: {
       // `services` = 发给**别的插件**的定向调用（无会话上下文、返回业务数据）。
-      // 短名（`task.list`）由宿主补全成 `<pluginId>.task.list` —— 与反向方法同一条约定，
+      // 短名（`task.list`）由宿主补全成 `<key>.task.list` —— 与反向方法同一条约定，
       // 作者不该手写自己的 id（写错就是"前缀不符被拒"，而且 reload 时容易漂移）。
       provide: (name, handler, options) => {
         const full = name.startsWith(`${key}.`) || name.startsWith(`${id}.`)
@@ -871,6 +918,146 @@ function buildHost(plugin: LoadedPlugin, phase: 'register' | 'init'): PluginHost
 /** `methods.handle` 的 handler：插件只关心参数，会话 id 由分发侧传入。 */
 type ReverseMethodHandlerWithoutSession = (params: unknown) => unknown | Promise<unknown>;
 
+/** 统一注册中心的外部注册表清理：actions / services / bus / 反向方法一次清干净。 */
+function cleanupExternalContributions(id: string, key: string): void {
+  const deps = runtimeDeps;
+  if (!deps) return;
+  const run = (label: string, fn: () => void): void => {
+    try {
+      fn();
+    } catch (err) {
+      logger.warn({ pluginId: id, label, err: String(err) }, '统一注册中心清理失败');
+    }
+  };
+  run('services', () => deps.host.services.disposePlugin(id));
+  run('bus', () => deps.host.bus.disposePlugin(id));
+  const actions = deps.actions as PluginRuntimeDeps['actions'] | undefined;
+  run('actions', () => actions?.disposePlugin(id));
+  if (key) run('reverse', () => deps.unregisterService?.(`plugin:${key}`));
+}
+
+/** 从静态快照抄出插件包信息（统一注册中心的静态信息面）。 */
+function staticInfoFor(plugin: LoadedPlugin): PluginRuntimeStaticInfo {
+  const workerPath = plugin.entries.worker?.exists ? plugin.entries.worker.path : undefined;
+  const extensionPath = plugin.entries.extension?.exists ? plugin.entries.extension.path : undefined;
+  return {
+    facets: { ...plugin.facets },
+    declaredFacets: [...plugin.declaredFacets],
+    loadedFacets: [...plugin.loadedFacets],
+    skillPaths: [...plugin.skillPaths],
+    entryPoints: { ...plugin.entries },
+    ...(workerPath ? { workerPath } : {}),
+    ...(extensionPath ? { extensionPath } : {}),
+    actionDescriptors: [],
+  };
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function sanitizeWorkerDescribe(raw: unknown): WorkerFacetDescribe {
+  if (!isPlainObject(raw)) throw new Error('worker describe() 必须返回对象 { methods: [...] }');
+  if (!Array.isArray(raw.methods)) throw new Error('worker describe() 缺少 methods 数组');
+  const methods = raw.methods.map((item, index) => {
+    if (!isPlainObject(item) || typeof item.name !== 'string' || !item.name) {
+      throw new Error(`worker describe().methods[${index}] 缺少非空 name`);
+    }
+    return {
+      name: item.name,
+      ...(typeof item.description === 'string' ? { description: item.description } : {}),
+    };
+  });
+  return { methods };
+}
+
+function sanitizeExtensionDescribe(raw: unknown): ExtensionFacetDescribe {
+  if (!isPlainObject(raw)) throw new Error('extension describe() 必须返回对象');
+  const out: ExtensionFacetDescribe = {};
+  const normalizeList = (
+    value: unknown,
+    field: string,
+    extra: (item: Record<string, unknown>, index: number) => Record<string, unknown>,
+  ): Array<Record<string, unknown>> => {
+    if (value === undefined) return [];
+    if (!Array.isArray(value)) throw new Error(`extension describe().${field} 必须是数组`);
+    return value.map((item, index) => {
+      if (!isPlainObject(item) || typeof item.name !== 'string' || !item.name) {
+        throw new Error(`extension describe().${field}[${index}] 缺少非空 name`);
+      }
+      return { name: item.name, ...extra(item, index) };
+    });
+  };
+  if (raw.tools !== undefined) {
+    out.tools = normalizeList(raw.tools, 'tools', (item) => ({
+      ...(typeof item.description === 'string' ? { description: item.description } : {}),
+      ...(typeof item.exposure === 'string' ? { exposure: item.exposure as never } : {}),
+    })) as ExtensionFacetDescribe['tools'];
+  }
+  if (raw.commands !== undefined) {
+    out.commands = normalizeList(raw.commands, 'commands', (item) => ({
+      ...(typeof item.description === 'string' ? { description: item.description } : {}),
+    })) as ExtensionFacetDescribe['commands'];
+  }
+  if (raw.hooks !== undefined) {
+    if (!Array.isArray(raw.hooks) || raw.hooks.some((h) => typeof h !== 'string')) {
+      throw new Error('extension describe().hooks 必须是字符串数组');
+    }
+    out.hooks = [...raw.hooks];
+  }
+  return out;
+}
+
+/**
+ * server 进程读取 worker / extension facet 的可选 describe() 声明。
+ *
+ * 只 import facet 模块（cache bust）并调用无参纯函数 describe()，不执行 init()；
+ * 超时/抛错只记 warning（不阻断插件加载、不改变插件状态），结果存 `declared` 供展示。
+ */
+async function collectFacetDescribe(plugin: LoadedPlugin): Promise<void> {
+  const id = plugin.entry.id;
+  const declared: PluginDeclaredInfo = {};
+  const targets: Array<{
+    facet: 'worker' | 'extension';
+    file: string | undefined;
+    sanitize: (raw: unknown) => WorkerFacetDescribe | ExtensionFacetDescribe;
+  }> = [
+    {
+      facet: 'worker',
+      file: plugin.entries.worker?.exists ? plugin.entries.worker.path : undefined,
+      sanitize: sanitizeWorkerDescribe,
+    },
+    {
+      facet: 'extension',
+      file: plugin.entries.extension?.exists ? plugin.entries.extension.path : undefined,
+      sanitize: sanitizeExtensionDescribe,
+    },
+  ];
+  for (const target of targets) {
+    if (!target.file) continue;
+    try {
+      const mod = await importEntry(target.file);
+      const def = mod?.default as { describe?: unknown } | undefined;
+      const fn = (isPlainObject(def) ? def.describe : undefined) ?? mod?.describe;
+      if (typeof fn !== 'function') continue;
+      const raw = await withTimeout(
+        Promise.resolve().then(() => (fn as () => unknown)()),
+        DESCRIBE_TIMEOUT_MS,
+        'describe',
+      );
+      if (raw === 'timeout') throw new Error(`describe() 超时（>${DESCRIBE_TIMEOUT_MS}ms）`);
+      const value = target.sanitize(raw);
+      if (target.facet === 'worker') declared.worker = value as WorkerFacetDescribe;
+      else declared.extension = value as ExtensionFacetDescribe;
+    } catch (err) {
+      const message = String(err).split('\n')[0] ?? String(err);
+      declared.errors = { ...(declared.errors ?? {}), [target.facet]: message };
+      logger.warn({ pluginId: id, facet: target.facet, err: String(err) }, 'facet describe() 失败（已忽略）');
+    }
+  }
+  entryFor(id).declared = declared;
+}
+
 /**
  * 放弃某插件的全部注册项（`register()` 抛错/超时后用）。
  *
@@ -880,6 +1067,7 @@ type ReverseMethodHandlerWithoutSession = (params: unknown) => unknown | Promise
 function rollbackPlugin(id: string): void {
   const entry = store.get(id);
   if (!entry) return;
+  const key = keyFor(id);
   for (const disposer of [...entry.disposers].reverse()) {
     try {
       disposer();
@@ -892,6 +1080,9 @@ function rollbackPlugin(id: string): void {
   for (const page of entry.extensions.pages) pageIds.delete(page.id);
   for (const surface of entry.extensions.surfaces) surfaceIds.delete(`${surface.slot}::${surface.id}`);
   entry.routes = [];
+  entry.methods = {};
+  entry.reverseMethods = [];
+  cleanupExternalContributions(id, key);
   entry.extensions = { ...emptyExtensions(), registerError: entry.extensions.registerError };
 }
 
@@ -983,6 +1174,12 @@ export async function disposePlugin(id: string): Promise<void> {
   }
   entry.disposers = [];
 
+  // 统一注册中心兜底：外部表（actions/services/bus/反向方法）与界面索引一次清干净。
+  const key = keyFor(id);
+  cleanupExternalContributions(id, key);
+  entry.methods = {};
+  entry.reverseMethods = [];
+
   // 兜底：账本漏了也不留残迹（否则重载会撞"id 已被占用"）。
   for (const menu of entry.extensions.menus) menuIds.delete(menu.id);
   for (const page of entry.extensions.pages) pageIds.delete(page.id);
@@ -1028,6 +1225,7 @@ export async function loadPluginExtensions(snapshot: PluginSnapshot, deps: Plugi
     if (plugin.status !== 'active') continue;
     const id = plugin.entry.id;
     pluginKeyById.set(id, plugin.key);
+    entryFor(id).static = staticInfoFor(plugin);
 
     if (plugin.facets.web) {
       const file = path.join(plugin.entry.dir, 'web', 'index.js');
@@ -1041,6 +1239,7 @@ export async function loadPluginExtensions(snapshot: PluginSnapshot, deps: Plugi
 
     finalizeMenus(id);
     flushMethods(plugin);
+    await collectFacetDescribe(plugin);
     // 插件级事件：一个插件一次（不是每次 service / page / action 注册一条）。
     emitPluginLoaded(id, plugin.facets as unknown as Record<string, boolean | undefined>);
   }
@@ -1060,17 +1259,9 @@ async function runFacet(
 ): Promise<void> {
   const id = plugin.entry.id;
   try {
-    // 顶层零副作用是**硬要求**：cache bust 会重复执行模块顶层，若那里注册了东西，
-    // 每次 reload 就多一份。这里不靠静态分析，直接断言"import 没带来任何注册增量"。
-    const before = registrationCount();
+    // 约定：注册只能发生在 init()/register() 里，模块顶层保持零副作用。
+    // （不做事后断言；顶层副作用由作者约定 + 文档/skill 约束，平台不再用 registrationCount 拦截。）
     const mod = await importEntry(file);
-    const afterImport = registrationCount();
-    if (afterImport !== before) {
-      entryFor(id).extensions.registerError = `模块顶层产生了 ${afterImport - before} 个注册项（顶层必须零副作用，注册只能发生在 init()/register() 里）`;
-      rollbackPlugin(id);
-      logger.error({ pluginId: id, file, delta: afterImport - before }, 'top-level side effects detected — plugin rejected');
-      return;
-    }
     // 两种导出形状都认（迁移期）：
     // - 新契约：`export default { init(host), dispose?() }`（纯对象声明）
     // - 旧插件：`export default function init(host)` / `export function register(host)`
@@ -1105,7 +1296,7 @@ async function runFacet(
 /**
  * R3：把本插件收集到的反向方法一次性挂到分发表。
  *
- * 插件只写短名（`echo`），**前缀由宿主拼**：`<pluginId>.echo`（去掉了老 IPC 层的
+ * 插件只写短名（`echo`），**前缀由宿主拼**：`<key>.echo`（去掉了老 IPC 层的
  * `plugin.` 段 —— 它让同一个动作在 service 与 reverse 上是两个字符串）。
  * 注册表按前缀做准入，所以这里必须拼完整名，否则会被整批判为不合法。
  */
@@ -1113,11 +1304,13 @@ function flushMethods(plugin: LoadedPlugin): void {
   const id = plugin.entry.id;
   const key = plugin.key;
   const entry = store.get(id);
-  if (!entry || Object.keys(entry.methods).length === 0) return;
+  if (!entry) return;
   const prefixed: Record<string, ReverseMethodHandler> = {};
   for (const [name, handler] of Object.entries(entry.methods)) {
     prefixed[name.startsWith(`${key}.`) ? name : `${key}.${name}`] = handler;
   }
+  entry.reverseMethods = Object.keys(prefixed);
+  if (entry.reverseMethods.length === 0) return;
   try {
     requireDeps().registerService(`plugin:${key}`, 'plugin', prefixed);
   } catch (err) {
@@ -1153,7 +1346,7 @@ export function listGlobalExtensions(): {
   menus: GlobalExtensionItem<MenuRegistration>[];
   pages: GlobalExtensionItem<PageRegistration>[];
   headerActions: GlobalExtensionItem<HeaderActionDefinition>[];
-  /** 插件空间槽位（`<pluginId>.<name>`）：宿主插件自己装载，与页面同级全局可见。 */
+  /** 插件空间槽位（`<key>.<name>`）：宿主插件自己装载，与页面同级全局可见。 */
   surfaces: GlobalExtensionItem<SurfaceRegistration>[];
 } {
   const menus: GlobalExtensionItem<MenuRegistration>[] = [];
@@ -1248,12 +1441,67 @@ export function listSessionExtensions(enabledIds: ReadonlySet<string>): {
   for (const [pluginId, entry] of store) {
     if (!enabledIds.has(pluginId)) continue;
     const key = keyFor(pluginId);
-    for (const def of entry.extensions.surfaces) surfaces.push({ pluginId, key, def });
+    for (const def of entry.extensions.surfaces) {
+      // 会话级接口只返回 session scope（平台 rail 槽位）；global（插件空间）走 /api/extensions。
+      if ((def as SurfaceRegistration & { scope?: string }).scope !== 'session') continue;
+      surfaces.push({ pluginId, key, def });
+    }
     for (const def of entry.extensions.toolCards) toolCards.push({ pluginId, key, def });
   }
   surfaces.sort((a, b) => (a.def.order ?? Number.MAX_SAFE_INTEGER) - (b.def.order ?? Number.MAX_SAFE_INTEGER));
   return { surfaces, toolCards };
 }
+
+/**
+ * 统一运行期注册中心查询：按 pluginId 汇总 server 进程内全部贡献。
+ * 未装载的插件返回 undefined（路由层负责回空集合，区分"没有此插件"与"未装载"）。
+ */
+export function getPluginRuntimeContributions(id: string): PluginRuntimeContributions | undefined {
+  const entry = store.get(id);
+  if (!entry) return undefined;
+  const key = keyFor(id);
+  const deps = runtimeDeps;
+  const extensions = getPluginExtensions(id);
+  const actions = deps?.actions as PluginRuntimeDeps['actions'] | undefined;
+  const actionDescriptors = actions?.descriptorsOf?.(id) ?? [];
+  const staticInfo = entry.static
+    ? { ...entry.static, actionDescriptors }
+    : null;
+  const declared: PluginDeclaredInfo = {
+    ...entry.declared,
+    ...(entry.declared.errors ? { errors: { ...entry.declared.errors } } : {}),
+  };
+  return {
+    pluginId: id,
+    key,
+    loaded: true,
+    extensions,
+    interop: {
+      topics: deps?.host.bus.topicsOf(id) ?? [],
+      services: deps?.host.services.listOf(id) ?? [],
+    },
+    actions: actions?.listOf?.(id) ?? [],
+    reverseMethods: [...entry.reverseMethods],
+    static: staticInfo,
+    declared,
+    rejected: [...extensions.rejected],
+    ...(extensions.registerError ? { registerError: extensions.registerError } : {}),
+  };
+}
+
+/** 统一运行期注册中心：全部已装载插件的贡献列表。 */
+export function listPluginRuntimeContributions(): PluginRuntimeContributions[] {
+  return [...store.keys()]
+    .map((id) => getPluginRuntimeContributions(id))
+    .filter((item): item is PluginRuntimeContributions => Boolean(item));
+}
+
+/** 统一运行期注册中心门面（查询 / 卸载统一从这里走）。 */
+export const PluginRuntimeRegistry = {
+  getContributions: getPluginRuntimeContributions,
+  listContributions: listPluginRuntimeContributions,
+  dispose: (id: string) => disposePlugin(id),
+};
 
 // ---------- 分发 ----------
 

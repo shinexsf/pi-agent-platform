@@ -486,7 +486,7 @@ export interface RuntimePluginSpec {
  *
  *  ① row-aligned: `sessionId` / `model` / `thinkingLevel` / `config` / `existingSessionPath`
  *  ② injected by master (never persisted): `workspacePath`
- *  ③ derived: `plugins` (MUST come from segment ①'s `config.extensions`；每个插件的
+ *  ③ derived: `plugins` (MUST come from segment ①'s `config.plugins`；每个插件的
  *     动作工具描述符也挂在这一段上，随 `plugins[i].actions` 下发)
  *
  * `workspacePath` is the ONLY field that comes from the `agents` row — the workspace
@@ -501,7 +501,7 @@ export interface RuntimeConfig {
   config?: AgentConfig; // All agent config (systemPrompt, tools, extensions, etc.)
   /** ① pi session file to resume; absent on a brand-new session (nothing to load). */
   existingSessionPath?: string;
-  /** ③ Resolved plugin set. Derived from `config.extensions` — never passed independently. */
+  /** ③ Resolved plugin set. Derived from `config.plugins` — never passed independently. */
   plugins?: RuntimePluginSpec[];
 }
 

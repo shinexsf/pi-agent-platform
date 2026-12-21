@@ -386,7 +386,7 @@ export class WorkerPool extends EventEmitter {
     if (!entry.ready) throw new Error(`worker not ready for session ${sessionId}`);
 
     // 名字空间补全的唯一落点：没有点的名字是内核方法（短名，方便调用点可读），
-    // 带点的名字已经是全名（`<pluginId>.<name>` 或调用方显式给的 `__core__.*`）。
+    // 带点的名字已经是全名（`<key>.<name>` 或调用方显式给的 `__core__.*`）。
     // 于是"注册表里不存在裸名"由这一行结构性保证，而不是靠 review。
     const fullName = method.includes('.') ? method : coreMethodName(method as WorkerMethod);
 
@@ -508,7 +508,7 @@ export class WorkerPool extends EventEmitter {
   /**
    * Register a whole reverse-method group under one source (design D4: registration is
    * service-level, not one call per method). Names go through the registry, so a plugin
-   * source without its own `<id>.` prefix (or core without `__core__.`) is REJECTED here rather than caught later.
+   * source without its own `<key>.` prefix (or core without `__core__.`) is REJECTED here rather than caught later.
    */
   registerService(
     source: IpcMethodSource,
@@ -538,6 +538,11 @@ export class WorkerPool extends EventEmitter {
     process.stderr.write(
       `[server] reverse service registered source=${source} replaced=${replaced} methods=[${entries.map((e) => e.name).join(', ')}]\n`,
     );
+  }
+
+  /** 整组撤销某来源（`plugin:<key>`）的反向方法；卸载/回滚时统一注册中心调用。 */
+  unregisterService(source: IpcMethodSource): number {
+    return this.reverseRegistry.unregisterBySource(source);
   }
 
   /** Registry snapshot for diagnostics / `ready` reconciliation. */

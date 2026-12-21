@@ -15,12 +15,9 @@ import {
   loadPlugins,
   toPluginEntryDTO,
 } from '@pi-agent-platform/core';
-import { getPluginExtensions } from '@pi-agent-platform/core';
-import { pluginActionsOf, pluginInteropFor } from '../host-api-impl.js';
+import { getPluginRuntimeContributions } from '@pi-agent-platform/core';
 export interface PluginsRouterDeps {
   pluginsDir: string;
-  /** pi 的 agent 目录（判定依赖安装时读它的 `settings.json` 与 `npm/node_modules`）。 */
-  agentDir: string;
 }
 
 export function createPluginsRouter(deps: PluginsRouterDeps): Hono {
@@ -46,32 +43,82 @@ export function createPluginsRouter(deps: PluginsRouterDeps): Hono {
   /** 路由段 `:key` 是插件内部 key（`piServer.key`），反查真实 pluginId。 */
   const resolvePluginId = (key: string): string | undefined => findPluginByKey(deps.pluginsDir, key)?.entry.id;
 
-  // 单插件详情：声明 + 入口探测 + 依赖安装状态
+  // 单插件详情：声明 + 入口探测（不再有 requires.plugins / 依赖安装状态）
   app.get('/:id', (c) => {
     const id = resolvePluginId(c.req.param('id'));
     if (!id) return c.json({ error: 'plugin not found' }, 404);
-    const detail = describePluginDetail(deps.pluginsDir, id, deps.agentDir);
+    const detail = describePluginDetail(deps.pluginsDir, id);
     if (!detail) return c.json({ error: 'plugin not found' }, 404);
     const body: GetPluginDetailResponse = { detail };
     return c.json(body);
   });
 
   /**
-   * `/:id/extensions` —— 该插件的运行期注册项（含被拒项与注册错误）。
+   * `/:id/extensions` —— 统一运行期注册中心对单插件的完整贡献。
    *
-   * 与静态详情分开的原因：`/` 回答"装了什么"，这个回答"跑起来之后声明了什么"。
+   * server 进程事实（UI/routes/actions/interop/reverseMethods/static/rejected/registerError）
+   * 直接来自 `PluginRuntimeRegistry`；worker/extension 只有可选 describe() 静态声明，
+   * 真实注册采集不到（需实际运行会话后看会话资源）。
    * 未装载的插件返回空集合（不是 404）——"还没跑"与"没有这个插件"是两回事。
    */
   app.get('/:id/extensions', (c) => {
     const id = resolvePluginId(c.req.param('id'));
     if (!id) return c.json({ error: 'plugin not found' }, 404);
+    const plugin = getPluginSnapshot(deps.pluginsDir).plugins.find((p) => p.entry.id === id);
+    const contributions = getPluginRuntimeContributions(id);
+    if (!contributions) {
+      const body: PluginExtensionsResponse = {
+        pluginId: id,
+        key: plugin?.key ?? '',
+        loaded: false,
+        extensions: { menus: [], pages: [], headerActions: [], routes: [], surfaces: [], toolCards: [], rejected: [] },
+        interop: { topics: [], services: [] },
+        actions: [],
+        reverseMethods: [],
+        static: null,
+        declared: {},
+        rejected: [],
+      };
+      return c.json(body);
+    }
     const body: PluginExtensionsResponse = {
       pluginId: id,
-      extensions: getPluginExtensions(id),
-      interop: pluginInteropFor(id),
-      // 动作面与 interop 并列：同一个插件声明了什么 topic/service/动作，
-      // 页面一处能看全（否则排查"模型为什么没有这个工具"要跨三个端点）。
-      actions: pluginActionsOf(id),
+      key: contributions.key,
+      loaded: contributions.loaded,
+      extensions: contributions.extensions,
+      interop: contributions.interop,
+      actions: contributions.actions,
+      reverseMethods: contributions.reverseMethods,
+      static: contributions.static
+        ? {
+            ...contributions.static,
+            actionDescriptors: contributions.static.actionDescriptors.map((d) => ({
+              action: d.action,
+              params: d.params,
+              tool: {
+                name: d.tool.name,
+                description: d.tool.description,
+                ...(d.tool.exposure ? { exposure: d.tool.exposure } : {}),
+                ...(d.tool.namespace
+                  ? {
+                      namespace:
+                        typeof d.tool.namespace === 'string'
+                          ? d.tool.namespace
+                          : {
+                              name: d.tool.namespace.name,
+                              ...(d.tool.namespace.instructions
+                                ? { instructions: d.tool.namespace.instructions }
+                                : {}),
+                            },
+                    }
+                  : {}),
+              },
+            })),
+          }
+        : null,
+      declared: contributions.declared,
+      rejected: contributions.rejected,
+      ...(contributions.registerError ? { registerError: contributions.registerError } : {}),
     };
     return c.json(body);
   });

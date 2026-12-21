@@ -173,10 +173,14 @@ flowchart TB
 
 - **插件不碰会话数据流**：只能读上下文、挂工具、发事件；不得 flush 会话、不得改 `messages.jsonl` 形状
   - 理由：会话流的真相线只有一条（pi 的 jsonl + 平台投影），插件再加一条状态线就等于重造 chord
-- **浏览器永不直接触达 worker**：插件 web facet 唯一入口是 REST（`/api/sessions/:id/plugins/emit`）+ SSE（固定事件名 `plugin`）
+- **浏览器永不直接触达 worker**：插件 web facet 唯一入口是插件自己的 REST（`/api/p/<key>/*`；浏览器→worker 由 server facet 用 `host.sessions.call(sessionId, '<key>.<method>')` 转发）+ SSE（固定事件名 `plugin`，仅 worker→浏览器下行；无 `host.data.emit` / `/plugins/emit`）
   - 不得给插件开 IPC / 直连端口
-- **pi 插件是依赖，不被包装**：`requires.plugins` 只做**校验**（未安装 / 未在该 agent `extensions` 启用 → 不加载）
+- **平台不代管 pi 原生扩展依赖**：`requires.plugins` 已删除；插件与 pi 原生扩展由用户分别在 `config.plugins` / `config.extensions` 启用
   - 绝不代勾（不因为插件声明就自动加进 agent 的 `extensions`）
+- **facet 宿主边界**：8 个能力面 + `events` 出口 + `dataDir` 只在 server facet（及 server 进程执行的 `web/index.js register`）提供；worker `init({ bridge, log })`、extension `init(pi, { bridge })` 只有 bridge，需要 server 能力或写 dataDir 走 `bridge.call` 反调 server facet
+- **统一运行期注册中心**：server 侧 UI/routes/actions/services/bus/反向方法/static/declared/rejected/disposer 账本按 pluginId 归 `PluginRuntimeRegistry`；`disposePlugin` / rollback 一次清完并注销 `plugin:<key>` 反向方法；注册只发生在 `init()`/`register()`（不做运行期动态注册；`registrationCount()` 断言已作废）
+- **查询 scope 分离**：`/api/extensions` 只返回 global；`/api/sessions/:id/extensions` 只返回 session（`chat.rail.right` + toolCards，按 enabled 插件过滤）；`/api/plugins/<key>/extensions` 返回单插件完整贡献
+- **worker/extension 可选 `describe()`**：无参、无副作用、不依赖 pi/bridge、仅静态声明展示，不参与装载决策；worker 侧注册信息平台采集不到，需实际运行后看会话资源
 - **插件不拥有数据库表**：要持久化就按自己 id 前缀建，平台不提供插件 schema DSL
 - **不做全局 CSS**：样式与状态收在 `el` 与 `host` 里
   - 例外（`scheduler-plugin`）：`host.bus` 是**进程内**插件间总线 —— 因为它不属于任何插件，而是内核提供的交汇点；浏览器侧的推送仍然只有 `events` → SSE 一条路

@@ -1,6 +1,6 @@
-# 插件运行期（v2：代码即行为契约）
+# 插件运行期（v2：代码即行为契约 + 统一运行期注册中心）
 
-> change: `plugin-mechanism-v2`。本文描述**当前**实现；v1 的声明式清单、facet 级开关、精确匹配路由均已删除。
+> change: `plugin-mechanism-v2` 及后续统一注册中心改造。本文描述**当前**实现；v1 的声明式清单、facet 级开关、精确匹配路由、`requires.plugins`、`registrationCount` 断言与浏览器 `data.emit` 上行均已删除。
 
 ## 一句话
 
@@ -22,11 +22,11 @@ facet 级开关（`piServer.facets`）与声明式菜单已删除 —— 它们�
 flowchart LR
   subgraph L1["① 装载一次（server 进程）"]
     A1["发现<br/>注册表台账（npm/local）"]
-    A2{"闸门<br/>apiVersion · PI_PLUGINS<br/>requires.plugins"}
-    A3["import server/index.js<br/>+ 零副作用断言<br/>?v=mtime"]
-    A4["init(host)"]
-    A5["注册扩展点<br/>菜单 / 页面 / 路由 / 槽位 / 工具卡<br/>methods · events · headerActions"]
-    A6[("disposer 账本")]
+    A2{"闸门<br/>apiVersion · PI_PLUGINS<br/>active · key 冲突"}
+    A3["import server/index.js + ?v=mtime<br/>可选：collectFacetDescribe()"]
+    A4["init(host) / web register(host)"]
+    A5["PluginRuntimeRegistry<br/>统一运行期注册中心"]
+    A6[("记录 / disposer 账本")]
     A7["degraded / disabled<br/>整包跳过"]
     A1 --> A2
     A2 -->|"放行"| A3 --> A4 --> A5 --> A6
@@ -35,22 +35,22 @@ flowchart LR
 
   B0["② 四个装载点（各在自己的进程）<br/>server 立即 · worker 下次 spawn<br/>pi 扩展 下次建会话 · web 刷新页面"]
 
-  subgraph L3["③ 运行期说话：八个能力面 + 一个事件出口"]
-    C0["host<br/>db · sessions · agents · lifecycle<br/>bus · services · actions"]
+  subgraph L3["③ 运行期说话：八个能力面 + 一个事件出口（仅 server facet）"]
+    C0["Server host<br/>db · sessions · agents · lifecycle<br/>bus · services · actions · attachments<br/>+ events 出口 + dataDir"]
     C1[("topics<br/>declare / subscribe")]
     C2[("providers<br/>provide / call")]
-    C3[("反向 IPC<br/>methods.handle")]
+    C3[("反向方法表<br/>methods.handle / actions.reverse")]
     C4["其他插件的<br/>server facet"]
-    C5["面 worker 进程"]
-    C6["浏览器"]
+    C5["面 worker 进程<br/>仅 bridge（registerMethod / call / emit）"]
+    C6["浏览器<br/>host.data.subscribe（仅下行）"]
     C7["模型（pi 工具）"]
     C8["外部客户端"]
     C0 --> C1 --> C4
     C0 --> C2 --> C4
-    C0 -->|"actions.reverse"| C3 -->|"bridge.call"| C5
+    C0 -->|"actions.reverse"| C3 -->|"reverse IPC / bridge.call"| C5
     C0 -->|"actions.tool<br/>描述符随 spawn"| C7
     C0 -->|"actions.http<br/>（开关默认关）"| C8
-    C0 -->|"events 出口"| C6
+    C5 -->|"bridge.emit / SSE"| C6
   end
 
   subgraph L4["④ 观察与撤销（只读 / 归零）"]
@@ -61,14 +61,14 @@ flowchart LR
 
   A4 -->|"插件拿到的 host"| C0
   A4 --> B0
-  A6 -.->|"撤销按插件归零"| D3
+  A6 -.->|"disposePlugin 统一清（含反向方法）"| D3
   C0 -.-> D1
   A5 -.-> D2
 ```
 
-读法：**① 是"装载一次"**（发现 → 闸门 → import（零副作用断言）→ `init(host)` → 注册 → 记账），**② 是"同一个插件落在几个进程"**（四个装载点各有自己的生效时机），**③ 是"运行期怎么说话"**（八个能力面 → 三张互操作表 → 其它 facet / 模型 / 外部 / 浏览器），**④ 是"怎么观察、怎么收回来"**（三个只读端点 + 按插件归零的撤销）。
+读法：**① 是"装载一次"**（发现 → 闸门 → import → `init(host)`/`register(host)` → 写入统一注册中心 → 记账；可选 `describe()` 纯声明也在此收集），**② 是"同一个插件落在几个进程"**（四个装载点各有自己的生效时机），**③ 是"运行期怎么说话"**（八个能力面 → 三张互操作表 → 其它 facet / 模型 / 外部 / 浏览器），**④ 是"怎么观察、怎么收回来"**（三个只读端点 + 按插件归零的撤销）。
 
-三条虚线是"机制保证而不是纪律约定"的那几处：零副作用断言（import 期注册直接拒）、撤销走账本（`disposePlugin` 一起清订阅与提供者）、查询面只读。
+虚线表示查询/事件/撤销边界：撤销由 `disposePlugin` 统一清（UI/routes/actions/services/bus/反向方法一次清完）、查询面只读。**注册只发生在 `init()`/`register()`、模块顶层零副作用** 现在是作者约定（不再有 `registrationCount()` 机械断言）。
 
 ## 四个装载点
 
@@ -77,7 +77,9 @@ flowchart LR
 | ① server | 运行插件的**那个进程**（当前是 server），`server/index.js` | 启用 / reload 后**立即** | `packages/core/src/services/plugin-extensions.ts` |
 | ② worker | 会话 worker 进程，`worker/index.js` | 下次 spawn 该会话 | `workers/session-worker/src/session.ts` |
 | ③ pi 原生扩展 | 会话 worker 内的 pi 扩展系统，`extension/index.js` | 下次创建会话 | 同上 |
-| ④ 浏览器 | SPA，`web/*.js`（`mount(el, host)`） | 浏览器下次加载 / 刷新 | `apps/pi-agent-web/src/plugins/host.ts` |
+| ④ 浏览器 | SPA，`web/<component>.js`（`mount(el, host)`） | 浏览器下次加载 / 刷新 | `apps/pi-agent-web/src/plugins/host.ts` |
+
+> `web` facet 实际分成两段执行：`web/index.js` 的 `register(host)` 由 **server 进程**在装载期执行（与 server facet 共用同一装载器和 disposer 账本），注册的是「浏览器要装什么」的 UI 元数据（页面 / 槽位 / 工具卡等）；它没有 window / document，`http.route` 在这个阶段会被拒。真正的组件渲染发生在浏览器，即表中 ④ 的 `web/<component>.js` 的 `mount(el, host)`。
 
 **平台自身能力走同一条路**：worker 侧有 **inline 插件**通道（`workers/session-worker/src/inline-plugins.ts`）—— 编译进平台、不经目录发现、不可卸载，但注册动作与目录插件完全一致。判定分界 = **实现方在不在平台代码里**。当前清单为空：最后一项 `sendFileToUser` 已随 `im` 插件迁到 `im.sendFile` 动作（工具名不变）。
 
@@ -91,8 +93,8 @@ flowchart LR
 | R2 | server | HTTP 路由（段级模式） | `host.http.route({ method, path, handler })` |
 | R3 | server | 反向方法（worker → master） | `host.methods.handle(name, fn)` |
 | R4 | server | 表迁移 | `host.db.migrate(name, ddl)` |
-| R5 | worker | 正向方法（master/浏览器 → 本插件） | `host.methods.handle(name, fn)` |
-| R6 | pi 扩展 | 工具 | `pi.registerTool(def)` |
+| R5 | worker | 正向方法（master/浏览器 → 本插件） | `bridge.registerMethod(name, fn)`（worker facet 入参**只有** `{ bridge, log }`；`host.methods.handle` 是 server facet 的写法） |
+| R6 | pi 扩展 | 工具 | `pi.registerTool(def)`（extension facet 入参**只有** `(pi, { bridge })`） |
 | R7 | pi 扩展 | 命令 | `pi.registerCommand(...)` |
 | R8 | pi 扩展 | 钩子 / 资源注入 | `pi.on(...)` 等 pi 原生面 |
 | R9 | 浏览器 | 挂载点 + 组件 | `host.ui.slot({ slot, id, component })` |
@@ -100,6 +102,15 @@ flowchart LR
 | R11 | 浏览器 | 顶栏动作（图标按钮 + 面板） | `host.ui.headerAction({ id, icon, title, component, badge? })` |
 
 定时器**不在清单里**：它没有注册动作，是 `init()` 里自起的资源（平台不管调度、不补跑）。
+
+### 可选 `describe()` 静态声明（worker / extension）
+
+worker / extension facet 的默认导出可提供无参、无副作用的 `describe()`（支持 sync / Promise）：
+
+- `worker`: `{ methods: [{ name, description? }] }`
+- `extension`: `{ tools: [{ name, description?, exposure? }], commands: [{ name, description? }], hooks?: string[] }`
+
+平台在装载 / 详情查询时由 **server 进程** import facet 模块只调用 `describe()`（cache bust、3s 超时、失败只 warn 并记 `declared.errors`，不阻断加载、不改变插件状态），结果存入统一注册中心的 `declared.worker` / `declared.extension`。建议 `describe()` 与 `init()` 共用同一份声明常量，避免声明与真实注册漂移。它只是**目录/展示元数据**，不参与装载决策、不替代真实注册；真实 worker/extension 注册仍以运行期为准（平台不收集每 worker 上报，需启动会话后在会话信息/会话资源面板查看）。
 
 ### 顶栏动作区（R11）
 
@@ -123,7 +134,8 @@ flowchart LR
 - **宿主插件自己装载**：插件空间槽位（作用域 `global`）进 `GET /api/extensions` 的 `surfaces`，每项带**服务端生成的 `url`**（`/plugins/<key>/web/<component>.js?v=<rev>`）。消费方直接 `import(url)`，平台不渲染、也不许消费方自己拼路径
 - 装载失败必须隔离：一个提供方崩了不能把宿主页打白（宿主 `try/catch` + 区块内错误），卸载时 MUST 调 `mount` 返回的清理函数
 - 与内置路由冲突时插件页**不抢**：退回到 `/plugin-page/<key>/<pageId>` 兜底路径
-- 条件启用（按会话插件集过滤）只作用于 R9 / R10；R1–R8 是全局的
+- 作用域分两层：**全局** = R1–R4（server facet 的页面/菜单、HTTP、反向方法、表迁移）与 R11 顶栏动作；**会话级**（按 `AgentConfig.plugins` 过滤）= R5–R8（worker/extension facet）、R9 槽位、R10 工具卡、插件 skills，以及动作的 `tool` 面（工具描述符随 spawn 下发）。动作的 reverse / service / http 与 bus / services 属于 server 进程全局资源
+- **查询按 scope 严格分离**：`GET /api/extensions` 只返回 global（pages / menus / headerActions / 插件空间 `scope: global` surfaces）；`GET /api/sessions/:id/extensions` 只返回 session（平台空间 `chat.rail.right` + toolCards，按会话 enabled 插件过滤）；`GET /api/plugins/<key>/extensions` 返回单插件完整贡献
 
 ### 路由是段级模式，不是 glob
 
@@ -141,11 +153,11 @@ flowchart LR
 | `lifecycle` | `onSessionCreated` / `onSessionDisposed` / **`runtime()`** | 会话生命周期钩子 + 只读运行态快照（版本/uptime/端口/池统计；**数据不是句柄**） |
 | `bus` | **`declare`** / `publish` / **`publishAndWait`** / `subscribe` / **`topics`** | **插件间广播**（0..n）：topic 必须先声明，owner 双向受控，发布方拿到送达/处理状态。**handler 返回值一律丢弃** —— 要业务数据请用 `services` |
 | `services` | **`provide`** / `call` / **`list`** | **插件间定向调用**（恰好 1 个提供者）：返回业务数据、错误外抛、无会话上下文。与面 worker 的 `host.methods`（带 `sessionId`、私有）**是两套独立机制** |
-| `attachments` | 新增（`upload` / `resolvePath`）：附件存取，不给 store 句柄 |
+| `attachments` | `upload` / `resolvePath`：附件存取，不给 store 句柄 |
 | `actions` | **`define`** | 一份 handler → 反向 / service / tool / http 四个投影（见下节「动作契约」）。**面向 agent / 别的插件 / 外部的同一个行为只写这一份** |
-| `events`（出口，非能力面） | `emit` | 发给**浏览器**（worker → server → SSE）；server 侧调用会 warn，明确告警而不是静默吞掉 |
+| `events`（出口，非能力面） | `emit` | 发给**浏览器**（worker → server → SSE）；server 侧调用会 warn，明确告警而不是静默吞掉。浏览器侧只有 `host.data.subscribe()` 下行，没有 `data.emit` 上行链路 |
 
-内核侧（`packages/core/src/host-api.ts`）声明**七个面**：`db` / `sessions` / `agents` / `lifecycle` / `bus` / `services` / `actions`。`web`（资源前缀）归入口的 HTTP 层，`events` 是出口而不是能力，`outbound` 属于注册面（变成 `methods.handle`）。
+内核侧（`packages/core/src/host-api.ts`）声明**八个面**：`db` / `sessions` / `agents` / `lifecycle` / `bus` / `services` / `actions` / `attachments`。`web`（资源前缀）归入口的 HTTP 层，`events` 是出口而不是能力，`outbound` 属于注册面（server 侧变成 `methods.handle`，worker 侧是 `bridge.registerMethod`）。这些能力面只在 **server facet**（以及 server 进程执行的 `web/index.js register`）的 host 上完整提供（含 `dataDir`）；**worker facet 契约只有 `{ bridge, log }`**，**extension facet 只有 `(pi, { bridge })`**（bridge 提供 emit / log / registerMethod / call），需要 server 能力或写 `dataDir` 时通过 `bridge.call('<key>.<method>', ...)` 反调 server facet 注册的 handler。
 
 **`bus` 与 `events` 不要混**：`bus` 是"发给别的插件"，`events` 是"发给浏览器"。命名冲突过一次（原先想直接复用 `events`），最后按方向拆开。
 
@@ -180,18 +192,23 @@ host.bus.subscribe('webhook.delivery.failed', (p) =>
 
 **handler 返回值被丢弃**（运行时强制，不是文档约定）：`publish` 只回 `{ ok, delivered }`，`publishAndWait` 只回 `{ handled, failed, timedOut }` 且 handler 抛错**不外抛**。要业务数据必须走 `services`。
 
-**三个目录各一张表，互不混入**：
+**统一运行期注册中心 `PluginRuntimeRegistry`（server 侧）**
 
-| 注册表 | 内容 | 空态含义 |
+内部派发表按语义保持独立（UI/routes、actions、services、bus、反向方法），但**所有权、查询、卸载、reload 统一**收在 `PluginRuntimeRegistry`（`services/plugin-extensions.ts`），按 pluginId 一份记录：
+
+| 归属 | 内容 | 空态含义 |
 |---|---|---|
-| extensions store | 菜单 / 页面 / 路由 / 槽位 / 工具卡 | 由 facet 存在性决定 |
-| `plugin-bus.ts`（`event-bus.ts`） | topic 声明 + 订阅 | **"契约在、暂时没人听"**（正常） |
-| `plugin-services.ts` | service 提供者 | **"没人提供"**（错误） |
-| 反向 IPC 表（`worker-pool.ts`） | 面 worker 的私有方法（带 `sessionId`） | 未装载 |
+| 运行期贡献 | UI（pages/menus/headerActions/surfaces/toolCards）+ HTTP routes + `rejected`/`registerError` | 由 facet 注册决定 |
+| 动作 | actions 记录（reverse/scope/service/tool/http 四投影） | 未声明动作 |
+| 互操作 | bus topics/subscriptions、service providers | topic 可正常 0 订阅；service 缺失是错误 |
+| 反向方法 | server facet 的 `methods.handle` + `actions.reverse` | 未装载 |
+| 静态信息 | facets / declaredFacets / loadedFacets / skillPaths / 入口路径 / action 工具描述符 | 装载快照提供 |
+| `declared` | worker/extension 可选 `describe()` 声明 + 解析错误 | 未声明（正常） |
+| 账本 | disposer / dispose hook / 已 flush 反向方法名单 | 卸载统一清理 |
 
-三者只共享**每插件的 disposer 账本**（卸载归零断言不变）。合成一张表必须给每行加 `kind` 分支，而"没人接"与"没人提供"这两种相反的空态无法表达。
+`disposePlugin(id)` 先跑插件 `dispose()` 与 disposer 账本，再统一调用 services/bus/actions 的 `disposePlugin(id)` 并撤销 `plugin:<key>` 反向方法组，最后清 UI 索引与记录；`rollbackPlugin` 走同一套清理。**反向方法不会再在卸载/空方法 reload 后残留**。`PluginRuntimeRegistry` 暴露 `getContributions` / `listContributions` / `dispose` 查询与撤销门面，详情接口与插件页从同一份记录生成。
 
-诊断面：`GET /api/runtime/interop` → `{ topics, services }`（谁声明、谁在听、末次发布；`/api/plugins/:key/extensions` 附带该插件的切片）。
+诊断面：`GET /api/runtime/interop` → `{ topics, services }`（谁声明、谁在听、末次发布；`/api/plugins/:key/extensions` 附带该插件的统一贡献切片）。
 
 ## 工具与 skill：谁提供，谁决定
 
@@ -205,7 +222,7 @@ host.bus.subscribe('webhook.delivery.failed', (p) =>
 | 插件的 `worker/` facet | 正向方法（agent 工具 → `bridge.call`） | 同上 |
 | 插件的 `skills/<name>/SKILL.md` | `scheduler` / `webhook` 的用法说明 | 同上 |
 | **inline 插件**（编译进平台） | 当前为空（`sendFileToUser` 已随 `im` 插件迁走） | 恒注入（不随 `config.plugins`） |
-| **动作的 `tool` 面**（平台接管注册） | `admin__*` 8 个、`sendFileToUser`、`notifications__post`、`publishHtmlView`、`schedule_task`、`manage_webhook` | 插件在 `agent.config.plugins` 里，且动作声明了 `tool` |
+| **动作的 `tool` 面**（平台接管注册） | `admin__*` 8 个、`sendFileToUser`、`notifications__post`、`schedule_task`、`manage_webhook`、`publishPreview` | 插件在 `agent.config.plugins` 里，且动作声明了 `tool` |
 
 `inline` 与目录插件的判定分界是**实现方在不在平台代码里**，但这条只用来判断"要不要目录"；
 **能不能停用**是另一个问题 —— 管理动作的实现方是平台代码，却做成了 `admin` 插件，因为
@@ -219,7 +236,7 @@ host.bus.subscribe('webhook.delivery.failed', (p) =>
 
 | 字段 | 产物 | 谁会看到 | 缺省 |
 |---|---|---|---|
-| `reverse` | 反向方法 `<id>.<action>` | 自己插件的 worker（自动注册的工具走这条） | **`true`** |
+| `reverse` | 反向方法 `<key>.<action>` | 自己插件的 worker（自动注册的工具走这条） | **`true`** |
 | `scope` | 只约束 `reverse` 的来源（`own` 只有 owner / `public` 谁都能调） | — | `'own'` |
 | `service` | `host.services` 里的同名 service | 别的插件的 server facet | `false` |
 | `tool` | pi 工具（描述符随 spawn 下发，worker 自动 `registerTool`） | 模型 | `null` |
@@ -249,12 +266,14 @@ host.bus.subscribe('webhook.delivery.failed', (p) =>
 `AgentConfig.plugins`（启用列表）是**会话内能力**的唯一开关：
 
 ```
-（插件 active）∧（在 agent.config.plugins 里）∧（requiresPlugins 的 pi 扩展名都装了且在该 agent 的 extensions 里）
+（插件 active）∧（在 agent.config.plugins 里）
   → ResolvedPlugin.enabled = true
-     → extensionPath / workerPath / skillPaths 下发 worker
+     → extensionPath / workerPath / skillPaths / actions 描述符下发 worker
 ```
 
-关掉之后：`extension` facet 不装载（工具消失）、`worker` facet 不装载、`skills/` 不注入。
+平台**不代管 pi 原生扩展依赖**（`requires.plugins` 已整体删除）：插件与 pi 原生扩展由用户分别在 `config.plugins` 与 `config.extensions` 里启用。
+
+关掉之后：`extension` facet 不装载（工具消失）、`worker` facet 不装载、`skills/` 不注入、action 工具描述符不下发。
 **关不掉的部分**：`server` facet（HTTP 路由、调度器 timer）与 `web` facet（页面、菜单）是进程级全局资源 —— 它们本来就不属于"某个 agent 的会话"。
 
 ## 平台承诺的主题变量
@@ -268,20 +287,23 @@ host.bus.subscribe('webhook.delivery.failed', (p) =>
 ## 生命周期
 
 ```
-装载：
+装载（server 进程）：
   import(entry?v=<mtime>.<n>)          ← 破 ESM 缓存
-  ↓ 断言注册表增量为 0                  ← 顶层零副作用（硬要求，机械校验）
-  取默认导出的 { init, dispose? }
-  ↓ init(host)                         ← 所有注册只能发生在这里
+  取默认导出的 { init / register, dispose? }
+  ↓ web/index.js register(host)        ← 可选；UI 元数据（http.route 在此阶段被拒）
+  ↓ server/index.js init(host)         ← 所有注册只能发生在这里（约定：顶层零副作用）
   菜单引用校验 / 反向方法 flush
+  ↓ 可选 describe() 收集               ← import worker/extension facet 模块只调纯函数 describe()
+                                         超时/抛错只 warn 存 declared.errors，不阻断加载
 
 卸载（reload / disable / 进程退出）：
   dispose?.()                          ← 可选，平台不等待/不重试/不校验结果
   ↓ 跑该插件的 disposer 账本（倒序）
-  ↓ 断言账本归零（非零 → 记 error 并硬重置）
+  ↓ 统一清理外部表：services / bus / actions / 撤销 plugin:<key> 反向方法组
+  ↓ 清 UI 索引 / 路由 / 记录（rollback 保留 registerError + 静态/declared）
 ```
 
-**每个注册/订阅都返回 disposer**，装载器按插件 id 记账。`reload` 就是"卸载 → 重新装载"，所以不需要重启 server：
+**每个注册/订阅都返回 disposer**，装载器按插件 id 记账。`reload` 就是"卸载 → 重新装载"（按插件一份记录，失败回滚不留半注册状态），所以不需要重启 server：
 
 ```
 pi-server plugin reload     # POST /api/extensions/reload
@@ -294,7 +316,7 @@ pi-server plugin reload     # POST /api/extensions/reload
 （`GET /api/extensions`、`GET /api/sessions/:id/extensions`）都附 `revs`：
 
 ```jsonc
-{ "revs": { "html-showcase": "mwp78590-dim" } }   // = web/ 目录内容的最大 mtime + 总字节数（1s 缓存）
+{ "revs": { "preview": "mwp78590-dim" } }   // = web/ 目录内容的最大 mtime + 总字节数（1s 缓存）
 ```
 
 前端把它拼成 `/plugins/<key>/web/<entry>.js?v=<rev>`。于是 `plugin reload`、重装、甚至直接改
@@ -325,21 +347,24 @@ pi-server plugin reload     # POST /api/extensions/reload
 
 ## 装载器实现要点（`services/plugin-extensions.ts`）
 
-1. **零副作用断言**：`import()` 之后、`init()` 之前比较注册总数。捕获的是真实故障模式 —— 插件把 `host` 偷存到 `globalThis`，下次 reload 时顶层就能注册。
+1. **注册时机约定**：注册只发生在 `init()` / `register()`，模块顶层保持零副作用；`registrationCount()` 断言已作废（不再拦截顶层注册）。将来若需要硬约束，再考虑 host 在 init 后冻结 / dispose 后作废。
 2. **cache bust**：`import('...?v=<mtimeMs>.<counter>')`。相对 import 按入口目录解析，不受 query 影响；counter 兜底同一毫秒内连续 reload。
-3. **账本**：注册函数返回 disposer 并入库；卸载时倒序执行，再断言归零。
+3. **账本 + 统一清理**：注册函数返回 disposer 并入库；卸载时倒序执行，再由 `PluginRuntimeRegistry` 统一清 services / bus / actions / 反向方法组与 UI 索引；`rollbackPlugin` 走同一套清理。
 4. **无效注册一律进 `rejected`**（含原因与 `kind`），绝不静默丢弃；`registerError` 记录 init 抛错/超时。
-5. **反向方法整块替换**：`WorkerPool.registerService` 先 `unregisterBySource` 再登记 —— 否则 reload 会撞 `name already registered`。
+5. **反向方法整块替换 + 卸载撤销**：`flushMethods` 记录 `reverseMethods` 并整组注册；卸载/回滚通过 `unregisterService('plugin:<key>')` 去掉整组，空方法集也不会残留旧条目。
+6. **可选 `describe()` 收集**：装载时 server 进程 import worker/extension facet 模块（cache bust），只调用无参 `describe()`；3s 超时 + catch + 形状校验，失败只记 `declared.errors` 与 warning。不调用 init、不影响插件状态。
+7. **静态信息**：装载时从 `LoadedPlugin` 抄 facets / declaredFacets / loadedFacets / skillPaths / 入口路径；action 工具描述符查询时从统一 actions 表取。
 
 ## 查询面
 
 | 端点 | 内容 |
 |---|---|
 | `GET /api/plugins` | 静态事实（含 `source: npm\|local`、状态、facet 探测结果） |
-| `GET /api/plugins/:key` | 单插件详情（入口探测 / 依赖 / 关联台账条目；`:key` = `piServer.key`） |
-| `GET /api/plugins/:key/extensions` | 该插件的全部运行期注册（含 `rejected`）+ **`interop` 切片**（该插件声明/订阅的 topic、提供的 service） |
-| `GET /api/extensions` | 全局：`pages`（**已摊平菜单字段**）+ 兼容用的 `menus` + **`surfaces`**（插件空间槽位，每项带 `url`）+ **`revs`**（每个插件 `web/` 的 mtime 版本串） |
-| `GET /api/sessions/:id/extensions` | 会话级：`surfaces`（**平台空间**槽位）/ 工具卡（按该会话插件集过滤） |
+| `GET /api/plugins/:key` | 单插件详情（入口探测 / 关联台账条目；无 `dependencies`；`:key` = `piServer.key`） |
+| `GET /api/plugins/:key/extensions` | 统一运行期注册中心的单插件完整贡献：`{ pluginId, key, loaded, extensions（含 rejected/registerError）, interop（topics/services）, actions, reverseMethods, static（facets/skills/入口/action 描述符）, declared（worker/extension describe + errors） }`；未装载返回空集合（不 404）。worker/extension 真实运行期清单采集不到，详情页明确提示需实际运行后看会话资源 |
+| `GET /api/extensions` | 全局（**只 global scope**）：`pages`（**已摊平菜单字段**）+ 兼容用的 `menus` + **`headerActions`**（R11 顶栏动作）+ **`surfaces`**（插件空间槽位 `scope: global`，每项带 `url`）+ **`revs`**（每个插件 `web/` 的 mtime 版本串） |
+| `GET /api/sessions/:id/extensions` | 会话级（**只 session scope**）：`surfaces`（平台空间 `chat.rail.right`，不泄漏 global 插件空间）/ `toolCards`，按该会话 `enabled` 插件过滤；占位会话返回全部 active 插件的会话级注册项 |
+| ~~`POST /api/sessions/:id/plugins/emit`~~ | **已删除**：浏览器无 `data.emit` 上行链路；浏览器→worker 走插件 HTTP（`/api/p/<key>/*`）→ server facet `host.sessions.call(sessionId, '<key>.<method>')`，worker→浏览器只保留 SSE 下行 |
 | `POST /api/extensions/reload` | 重装插件运行期（`plugin reload`）；**dev 实例要打自己的端口**，CLI 的 `plugin reload` 默认找打包实例 |
 | **`GET /api/runtime/interop`** | **插件互操作全表**：`topics[]`（topic / owner / declaredBy / 订阅数 / pending 数 / 末次发布）+ `services[]`（name / owner） |
 | `GET /api/p/<key>/*` | 插件 HTTP 端点（唯一分发器） |
@@ -347,8 +372,9 @@ pi-server plugin reload     # POST /api/extensions/reload
 
 ## 作者契约（要点）
 
-- 每个 facet 文件 `export default { init(host), dispose?() } satisfies PluginDefinition`（纯对象；**顶层零副作用**）
-- `package.json` 的 `piServer`：`apiVersion`（契约版本）、`key`（内部 key，必填）、`requires.plugins`：装载器要**不执行插件代码**就判掉不兼容/缺 key
+- 每个 facet 文件 `export default { init(...), describe?(), dispose?() } satisfies PluginDefinition`（纯对象；**顶层零副作用**）；server facet 入参 `init(host)`、worker facet `init({ bridge, log })`、extension facet `init(pi, { bridge })`
+- `package.json` 的 `piServer`：`apiVersion`（契约版本）、`key`（内部 key，必填）；无 `requires.plugins`
+- 浏览器 `PluginWebHost.data` 只有 `subscribe`（下行）；`host.data.emit` 已删除
 - 类型以 **vendored 文件**交付（`plugin add` / `plugin check` 写进 `<插件>/types/plugin-types/`）；契约包 `@shinexsf/pi-plugin-types` 已随主包同版本发布（types-only，可作插件仓 devDependency），但运行期不得 `import` 它（非 `import type` 会被 `plugin check` 拒绝）
 - 产物：原生 ESM、web 产物**无裸说明符 / 无 node 内建 / 非 CJS**、`mount(el, host)` 必须导出
   - `web/**` 是**编译产物目录**（递归受 `plugin check` 校验）；源码放插件根的 `web-src/` 子项目，产物写回 `web/`
@@ -364,9 +390,27 @@ pnpm verify:sdk         # 内核脱离入口独立运行
 pnpm pack:cli           # 含 check-packaged：纯平台包（无随包插件/渠道）+ web 产物断言
 ```
 
-`verify:plugins` 的六组断言就是本文的六条承诺：注册齐 · 拒绝可见 · 路由分发 · 热加载真生效 · 账本归零 · 顶层零副作用（外加 inline 工具的白名单语义）。
+`verify:plugins` 断言覆盖：扩展点注册齐 · 拒绝可见 · 路由分发 · 热加载真生效 · 统一注册中心聚合 actions/interop/static/declared 与卸载归零（含反向方法表）· scope 分离 · 可选 describe 收集与失败容错 · inline 工具白名单语义。
 
-## 待决项
+## 约定与待定
+
+### 约定
+
+- **worker / extension 只有 bridge**：worker `init({ bridge, log })`、extension `init(pi, { bridge })`；8 个能力面 + `events` 出口 + `dataDir` 只在 server facet / web register 的 host 提供。worker 需要 server 能力或写 `dataDir` 一律 `bridge.call('<key>.<method>', ...)` 反调 server facet 的 handler。
+- **注册时机**：所有注册只发生在 `init()` / `register()`，不做运行期动态注册；模块顶层零副作用。`registrationCount()` 断言已作废。
+- **反代状态**：跨 reload 的状态放 `host.dataDir` / DB / `sessions`；反向 handler 幂等、可从外部状态重建。插件 reload/disable 视为 server facet 重启（内存状态清空）；已运行 worker 保持旧快照直到下次 spawn，期间反向调用可能 `unknown method`，worker 侧当作可恢复错误处理（或下次重试）。
+- **describe 定位**：worker/extension 可选 `describe()` 只做静态声明与展示，无副作用、不依赖 pi/bridge、返回可 JSON 序列化对象；与 init 共用声明常量；不参与装载决策、不替代真实注册。
+- **动作优先**：适合多面复用的业务逻辑优先 `actions.define({ tool })`（server 已知、自动四投影）；纯 worker/pi 原生能力（worker-local 逻辑、pi 钩子、多模态结果）才放 worker/extension facet；不适合 action 的场景包括 GET/:param/SSE/二进制等复杂 HTTP、bus/事件/生命周期、长生命周期资源、按会话动态能力、纯内部函数。
+- **scope 查询分离**：全局查询只返回 global scope；会话查询只返回 session scope 并按会话启用插件过滤。
+- **依赖**：平台不代管 pi 原生扩展依赖（`requires.plugins` 已删除）；用户分别在 `config.plugins` / `config.extensions` 启用。
+- **浏览器事件**：只保留 worker/extension `bridge.emit` → SSE `event: plugin` → `host.data.subscribe` 下行；浏览器→worker 用插件 HTTP + server facet `host.sessions.call`。
+
+### 待定
+
+- **live worker 与 plugin reload 的窗口 / 状态一致性**：是否引入插件 generation（反向方法按 generation 路由 / 旧代保留到旧 worker 退出）、是否自动重启空闲或受影响的 worker、busy 会话如何延迟回收 —— 先按上面的约定，机制暂不做。
+- **describe 声明与运行期实际注册的偏差校验**：声明信息与真实注册不一致时是否告警/校验（如 `plugin check` 形状校验、与 worker 实际注册对比）暂不做，仅文档标注“静态声明、展示用”。
+
+## 其余待决项
 
 - **server 侧 `events`**：插件主动推 UI 本期未做。将来若需要，可能走"插件自己的 HTTP 路由 + SSE"，而不是新增能力面
 - **`bus` / `services` 只有进程内**：worker ↔ master 的事件不走它们（那是 `events` + SSE）；没有持久化/重放；worker facet 也没有 `bus`（会话事实走 `sessions.subscribe`）

@@ -244,17 +244,6 @@ export function createPluginHost(options: MountHostOptions): PluginWebHost {
           if (typeof frame?.name === 'string') fn({ name: frame.name, data: frame.data })
         })
       },
-      emit(name, data) {
-        if (!sessionId) {
-          console.warn('[plugin] emit ignored: no session context', pluginId, name)
-          return
-        }
-        void fetch(`/api/sessions/${encodeURIComponent(sessionId)}/plugins/emit`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ pluginId, name, data: data ?? null }),
-        }).catch((err) => console.warn('[plugin] emit failed', pluginId, name, err))
-      },
     },
     api: {
       blob: (path) =>

@@ -139,7 +139,6 @@ export function readManifest(dir: string): PluginManifest | null {
     piServer?: {
       apiVersion?: unknown;
       key?: unknown;
-      requires?: { plugins?: unknown };
     };
   };
   try {
@@ -150,19 +149,11 @@ export function readManifest(dir: string): PluginManifest | null {
   if (typeof pkg.name !== 'string' || typeof pkg.version !== 'string') return null;
   const apiVersion = pkg.piServer?.apiVersion;
   if (typeof apiVersion !== 'string') return null;
-  const requiresRaw = pkg.piServer?.requires?.plugins;
-  const requiresPlugins: Record<string, string> = {};
-  if (requiresRaw && typeof requiresRaw === 'object') {
-    for (const [name, range] of Object.entries(requiresRaw as Record<string, unknown>)) {
-      if (typeof range === 'string') requiresPlugins[name] = range;
-    }
-  }
   return {
     name: pkg.name,
     version: pkg.version,
     apiVersion,
     key: typeof pkg.piServer?.key === 'string' ? pkg.piServer.key : '',
-    requiresPlugins,
     description: typeof pkg.description === 'string' ? pkg.description : undefined,
     author: parseAuthor(pkg.author),
     homepage: typeof pkg.homepage === 'string' ? pkg.homepage : undefined,

@@ -54,12 +54,14 @@ export interface PluginWebHost {
   readonly key: string;
   /** 只读会话标识；全局页面（如配置页插件）为空串。 */
   readonly sessionId: string;
-  /** 插件事件通道（worker → server → SSE）。载荷是冻结的普通 JSON。 */
+  /**
+   * 插件事件通道（worker → server → SSE，**仅下行**）。载荷是冻结的普通 JSON。
+   * 浏览器需要触发插件逻辑时，调插件自己的 server HTTP 端点，由 server facet
+   * 经 `host.sessions.call(sessionId, '<key>.<method>')` 转发到 worker。
+   */
   data: {
     /** 订阅本插件的事件；回调收到 `{ name, data }`。 */
     subscribe(fn: (frame: { name: string; data: unknown }) => void): () => void;
-    /** 浏览器 → worker 的上行事件（会话上下文才可用；全局页面下为空操作）。 */
-    emit(name: string, data?: unknown): void;
   };
   /** 调用本插件自己前缀下的 REST（相对 `/api/p/<key>/`）。 */
   api: {

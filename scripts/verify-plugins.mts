@@ -4,12 +4,13 @@
  * 一个**进程内、无 HTTP** 的验收脚手架：真的写插件目录、真的 `import()` 执行、
  * 真的重载。断言的六件事就是这套机制的六条承诺：
  *
- *   A. 注册齐 —— fixture 覆盖 10 个扩展点，`rejected` 为 0
- *   B. 零副作用 —— 模块顶层注册会被断言拦下并拒绝整个插件
+ *   A. 注册齐 —— fixture 覆盖扩展点，`rejected` 为 0；统一注册中心聚合 actions/interop/static/declared
+ *   B. 作用域分离 —— /api/extensions 只返回 global，会话查询只返回 session
  *   C. 真热加载 —— 改代码后 reload 跑的是**新代码**（不是模块缓存）
- *   D. 注销干净 —— reload 后注册总量回到基线（disposer 账本无泄漏）
+ *   D. 注销干净 —— reload/卸载后统一注册中心（含反向方法表）无残留
  *   E. 拒绝可见 —— 重名 / 未定义槽位 / 非法路由模式一律进 `rejected` 且带原因
  *   F. 不兼容不执行 —— apiVersion 不匹配的插件一行代码都不跑
+ *   G. describe 可选 —— 正常收集声明；describe 抛错只记录、不阻断插件加载
  *
  * 为什么不用 curl：这些都是"装载器内部行为"，HTTP 层只是消费者的消费结果。
  * 进程内跑还顺带证明了内核不依赖入口应用（和 `verify:sdk` 同款边界）。
@@ -44,14 +45,17 @@ const {
   getPluginSnapshot,
   loadPluginExtensions,
   disposeAllExtensions,
-  registrationCount,
   extensionSummary,
   getPluginExtensions,
+  getPluginRuntimeContributions,
+  listGlobalExtensions,
+  listSessionExtensions,
   dispatchPluginRoute,
   normalizePath,
   initDb,
   createPluginBus,
   createPluginServices,
+  createPluginActions,
 } = await import(path.join(platformRoot, 'packages/core/src/index.js') as string);
 
 // ── 断言工具 ───────────────────────────────────────────────────────────────
@@ -143,26 +147,43 @@ export default {
     });
     // R3 反向方法
     host.methods.handle('ping', (params) => ({ pong: params }));
+    // 动作契约：一份 handler -> reverse / service / tool 投影（无 http，路由数不变）
+    host.actions.define({
+      'ping.tool': {
+        params: { type: 'object' },
+        handler: (params) => ({ actionEcho: params }),
+        service: true,
+        tool: { description: 'Fixture action tool' },
+      },
+    });
   },
   dispose() { globalThis.__fixtureDispose = (globalThis.__fixtureDispose ?? 0) + 1; },
 };
 `,
   'worker/index.js': `
+const declaredMethods = [{ name: 'scan', description: 'scan fixture payload' }];
 export default {
-  init(host) {
-    // R5 正向方法
-    host.methods.handle('scan', (params) => ({ scanned: params }));
+  init({ bridge, log }) {
+    void log;
+    bridge.registerMethod('scan', (params) => ({ scanned: params }));
   },
+  describe() { return { methods: declaredMethods }; },
 };
 `,
   'extension/index.js': `
 // R6 工具 / R7 命令 / R8 钩子
-export default async function (pi, ctx) {
-  pi.registerTool?.({ name: 'fixture_tool', description: 'fixture', execute: () => 'ok' });
-  pi.registerCommand?.('fixture-cmd', { handler: () => 'ok' });
-  pi.on?.('session_start', () => {});
-  ctx?.bridge?.registerMethod?.('emit', (data) => data);
-}
+const declaredTools = [{ name: 'fixture_tool', description: 'fixture' }];
+const declaredCommands = [{ name: 'fixture-cmd', description: 'fixture cmd' }];
+const declaredHooks = ['session_start'];
+export default {
+  init(pi, { bridge }) {
+    pi.registerTool?.({ name: 'fixture_tool', description: 'fixture', execute: () => 'ok' });
+    pi.registerCommand?.('fixture-cmd', { handler: () => 'ok' });
+    pi.on?.('session_start', () => {});
+    bridge?.registerMethod?.('scan', (data) => data);
+  },
+  describe() { return { tools: declaredTools, commands: declaredCommands, hooks: declaredHooks }; },
+};
 `,
   'web/page.js': `export function mount(el) { el.textContent = 'page-v1'; }`,
   'web/panel.js': `export function mount(el) { el.textContent = 'panel'; }`,
@@ -192,15 +213,12 @@ export default {
   'web/card.js': `export function mount(el) { el.textContent = 'illegal-card'; }`,
 });
 
-/** 反例：把 host 偷存到 globalThis，然后在模块顶层注册（reload 时才会触发）。 */
-writePlugin('fixture-toplevel', {
-  'server/index.js': `
-const stashed = globalThis.__fixtureTopLevelHost;
-if (stashed) {
-  stashed.http.route({ method: 'GET', path: '/sneaky', handler: () => ({ json: { sneaky: true } }) });
-}
+/** describe 抛错：只记录 warning，不阻断插件加载（active 仍保持）。 */
+writePlugin('fixture-describe-bad', {
+  'worker/index.js': `
 export default {
-  init(host) { globalThis.__fixtureTopLevelHost = host; },
+  init() {},
+  describe() { throw new Error('describe boom'); },
 };
 `,
 });
@@ -222,7 +240,7 @@ writeFileSync(
   JSON.stringify(
     {
       version: 1,
-      plugins: ['fixture-full', 'fixture-illegal', 'fixture-toplevel', 'fixture-oldapi'].map((id) => ({
+      plugins: ['fixture-full', 'fixture-illegal', 'fixture-describe-bad', 'fixture-oldapi'].map((id) => ({
         id,
         dir: path.join(pluginsDir, id),
         enabled: true,
@@ -243,6 +261,7 @@ const dataDirRoot = path.join(runDir, 'plugin-data');
 
 const realBus = createPluginBus();
 const realServices = createPluginServices();
+const realActions = createPluginActions();
 
 const stubHost = {
   bus: {
@@ -319,9 +338,13 @@ const stubHost = {
 
 const deps = {
   host: stubHost as never,
+  actions: realActions,
   registerService(source: string, _kind: string, handlers: Record<string, unknown>) {
     serviceRegistrations += 1;
     reverseMethods[source] = Object.keys(handlers);
+  },
+  unregisterService(source: string) {
+    delete reverseMethods[source];
   },
   /** 插件私有数据目录：真实入口会 `mkdir -p` 后下发，这里给每个插件一个独立目录。 */
   dataDirFor(pluginId: string) {
@@ -358,6 +381,66 @@ check(full.toolCards.length === 1, 'R10 工具卡注册成功', full.toolCards);
 check(full.routes.length === 5, 'R2 五条路由注册成功（字面量 / :param / * / 附件 / 流式）', full.routes);
 check(full.rejected.length === 0, 'fixture-full 无被拒项', full.rejected);
 check(!!reverseMethods['plugin:fixture-full'], 'R3 反向方法挂到分发表', reverseMethods);
+
+// 统一运行期注册中心：actions / interop / reverse / static / declared 聚合
+const fullContrib = getPluginRuntimeContributions('fixture-full');
+check(fullContrib?.loaded === true, '统一注册中心返回已装载贡献');
+check(
+  (fullContrib?.reverseMethods ?? []).includes('fixture-full.ping') &&
+    (fullContrib?.reverseMethods ?? []).includes('fixture-full.ping.tool'),
+  '统一注册中心聚合反向方法（methods + actions.reverse）',
+  fullContrib?.reverseMethods,
+);
+check(
+  (fullContrib?.actions ?? []).some((a) => a.name === 'fixture-full.ping.tool' && a.hasTool && a.service && a.reverse),
+  '统一注册中心聚合 actions（一份 handler 多投影）',
+  fullContrib?.actions,
+);
+check(
+  (fullContrib?.interop.services ?? []).some((svc) => svc.name === 'fixture-full.demo' && svc.namespace === 'fixture.iface'),
+  '统一注册中心聚合 service（带 namespace）',
+  fullContrib?.interop.services,
+);
+check(
+  (fullContrib?.static?.actionDescriptors ?? []).some((d) => d.action === 'ping.tool' && d.tool.description === 'Fixture action tool'),
+  '静态信息包含动作工具描述符',
+  fullContrib?.static?.actionDescriptors,
+);
+check(
+  (fullContrib?.declared.worker?.methods ?? []).some((m) => m.name === 'scan' && m.description === 'scan fixture payload'),
+  '可选 describe(): worker 静态声明被收集',
+  fullContrib?.declared,
+);
+check(
+  (fullContrib?.declared.extension?.tools ?? []).some((t) => t.name === 'fixture_tool') &&
+    (fullContrib?.declared.extension?.commands ?? []).some((c) => c.name === 'fixture-cmd') &&
+    (fullContrib?.declared.extension?.hooks ?? []).includes('session_start'),
+  '可选 describe(): extension tools/commands/hooks 被收集',
+  fullContrib?.declared,
+);
+check(
+  ((getPluginRuntimeContributions('fixture-describe-bad')?.declared.errors?.worker) ?? '').includes('describe boom'),
+  'describe() 抛错只记录 errors，不阻断插件加载',
+  getPluginRuntimeContributions('fixture-describe-bad')?.declared,
+);
+check(byId.get('fixture-describe-bad')?.status === 'active', 'describe() 失败不影响插件 active 状态');
+
+// scope 分离：global 只返回 global（插件空间），session 只返回 session（platform rail）
+{
+  const globalExt = listGlobalExtensions();
+  const sessionExt = listSessionExtensions(new Set(['fixture-full']));
+  check(
+    globalExt.surfaces.some((s) => s.pluginId === 'fixture-full' && s.def.slot === 'fixture.host-point') &&
+      !globalExt.surfaces.some((s) => s.def.slot === 'chat.rail.right'),
+    'global 查询只含 global scope surfaces',
+    globalExt.surfaces.map((s) => s.def.slot),
+  );
+  check(
+    sessionExt.surfaces.length === 1 && sessionExt.surfaces[0]!.def.slot === 'chat.rail.right',
+    'session 查询只含 session scope surfaces（不泄漏 global 插件空间）',
+    sessionExt.surfaces.map((s) => s.def.slot),
+  );
+}
 check(
   (globalThis.__migrated as string[] | undefined)?.includes('fixture_notes') === true,
   'R4 迁移被执行并记名',
@@ -410,8 +493,8 @@ check(miss === null, '未匹配返回 null（交给上层 404）');
 // ── 5. 热加载（C）+ 账本（D）+ 零副作用（B）──────────────────────────────
 
 section('4) 热加载与账本');
-const baseline = registrationCount();
 const beforeSummary = extensionSummary();
+const beforeReverse = [...(getPluginRuntimeContributions('fixture-full')?.reverseMethods ?? [])];
 
 // 改一处字符串：只有真的重新 import 才会看到新值
 const serverFile = path.join(pluginsDir, 'fixture-full', 'server', 'index.js');
@@ -424,7 +507,16 @@ check(
   extensionSummary().imports > beforeSummary.imports,
   `reload 确实重新 import 了（imports ${beforeSummary.imports} → ${extensionSummary().imports}）`,
 );
-check(registrationCount() === baseline, `D reload 后注册总量回到基线（${registrationCount()} = ${baseline}）`);
+const afterReloadContrib = getPluginRuntimeContributions('fixture-full');
+check(
+  JSON.stringify(afterReloadContrib?.reverseMethods ?? []) === JSON.stringify(beforeReverse),
+  'D reload 后统一注册中心反向方法回到基线（不残留、不丢失）',
+  afterReloadContrib?.reverseMethods,
+);
+check(
+  (afterReloadContrib?.actions ?? []).some((a) => a.name === 'fixture-full.ping.tool'),
+  'D reload 后 actions 服务等外部贡献重新注册一致',
+);
 check(
   (globalThis.__fixtureDispose as number | undefined) === 1,
   'dispose() 在 reload 前被调用一次',
@@ -434,39 +526,34 @@ check(
 const marker = raw.prepare('SELECT body FROM fixture_notes WHERE id = ?').get('k') as { body?: string };
 check(marker?.body === 'MARKER_B', `C 新代码生效（marker=${marker?.body}）`);
 
-check(
-  getPluginExtensions('fixture-toplevel').routes.length === 0,
-  'B 顶层注册被断言拦下（sneaky 路由不存在）',
-  getPluginExtensions('fixture-toplevel').routes,
-);
-check(
-  (getPluginExtensions('fixture-toplevel').registerError ?? '').includes('顶层'),
-  'B 拒绝原因写明"顶层不得注册"',
-  getPluginExtensions('fixture-toplevel').registerError,
-);
-
 // ── 6. worker / extension facet（R5–R8）──────────────────────────────────
 // 这两类装载点在**另一个进程**（session worker）里执行，server 侧装载器不 import 它们。
 // 验收方式：按 worker 的方式直接调用，断言它们在给定 (host | pi, ctx) 下注册了东西。
 
 section('5) worker / extension 装载点');
 const workerMod = (await import(`file://${path.join(pluginsDir, 'fixture-full', 'worker', 'index.js')}`)) as {
-  default: { init(host: unknown): void };
+  default: { init(host: unknown): void; describe?(): { methods: Array<{ name: string }> } };
 };
 const workerMethods: string[] = [];
 workerMod.default.init({
-  id: 'fixture-full',
-  dir: pluginsDir,
+  bridge: {
+    pluginId: 'fixture-full',
+    key: 'fixture-full',
+    emit: () => {},
+    log: () => {},
+    call: async () => undefined,
+    registerMethod: (name: string) => workerMethods.push(name),
+  },
   log: () => {},
-  methods: { handle: (name: string) => workerMethods.push(name) },
 });
-check(workerMethods.includes('scan'), 'R5 worker 正向方法注册');
+check(workerMethods.includes('scan'), 'R5 worker 正向方法注册（bridge.registerMethod）');
+check(workerMod.default.describe?.().methods.some((m) => m.name === 'scan') === true, 'worker describe() 可调用且与 init 同源');
 
 const extMod = (await import(`file://${path.join(pluginsDir, 'fixture-full', 'extension', 'index.js')}`)) as {
-  default: (pi: unknown, ctx: unknown) => Promise<void>;
+  default: { init(pi: unknown, ctx: unknown): Promise<void>; describe?(): { tools?: Array<{ name: string }> } };
 };
 const extCalls: string[] = [];
-await extMod.default(
+await extMod.default.init(
   {
     registerTool: (def: { name: string }) => extCalls.push(`tool:${def.name}`),
     registerCommand: (name: string) => extCalls.push(`command:${name}`),
@@ -477,7 +564,8 @@ await extMod.default(
 check(extCalls.includes('tool:fixture_tool'), 'R6 工具注册');
 check(extCalls.includes('command:fixture-cmd'), 'R7 命令注册');
 check(extCalls.includes('on:session_start'), 'R8 钩子注册');
-check(extCalls.includes('bridge:emit'), 'extension 拿到 bridge（ctx 注入）');
+check(extCalls.includes('bridge:scan'), 'extension 拿到 bridge（init(pi, { bridge })）');
+check(extMod.default.describe?.().tools?.some((t) => t.name === 'fixture_tool') === true, 'extension describe() 可调用');
 
 // ── 6b. inline 插件：工具归属与白名单 ────────────────────────────────────
 // inline 插件编译进平台、不可卸载，但必须走同一条"声明 → 白名单过滤 → 注入"路径。
@@ -490,8 +578,6 @@ section('5b) 会话级插件启用列表（agent.config.plugins）');
     resolveSessionPlugins(o: {
       snapshot: { plugins: Array<Record<string, unknown>>; disabledByFlag: boolean };
       enabledPlugins?: string[];
-      agentExtensions: string[];
-      installedPiExtensions: string[];
     }): Array<{ id: string; enabled: boolean; reason?: string; extensionPath?: string; skillPaths?: string[] }>;
   };
   const snapshot = {
@@ -509,8 +595,6 @@ section('5b) 会话级插件启用列表（agent.config.plugins）');
   const off = resolveSessionPlugins({
     snapshot,
     enabledPlugins: [],
-    agentExtensions: [],
-    installedPiExtensions: [],
   });
   check(
     off.length === 1 && !off[0]!.enabled && !off[0]!.extensionPath && (off[0]!.skillPaths ?? []).length === 0,
@@ -519,8 +603,6 @@ section('5b) 会话级插件启用列表（agent.config.plugins）');
   const on = resolveSessionPlugins({
     snapshot,
     enabledPlugins: ['alpha'],
-    agentExtensions: [],
-    installedPiExtensions: [],
   });
   check(
     on[0]!.enabled && Boolean(on[0]!.extensionPath),
@@ -846,9 +928,13 @@ void hostOfProbe;
 // ── 7. 收尾 ───────────────────────────────────────────────────────────────
 
 await disposeAllExtensions();
-check(registrationCount() === 0, '全部卸载后注册表归零');
+check(getPluginRuntimeContributions('fixture-full') === undefined, '全部卸载后统一注册中心无插件记录');
+check(!reverseMethods['plugin:fixture-full'], '全部卸载后反向方法表已注销');
+check(realActions.count() === 0, '全部卸载后统一 actions 表归零');
+check(realServices.count() === 0, '全部卸载后统一 services 表归零');
+check(realBus.topics().every((t) => t.owner !== 'fixture-full'), '全部卸载后该插件 topic 清空');
 raw.close();
 rmSync(runDir, { recursive: true, force: true });
 
-console.log(`\n${failures === 0 ? '✓ verify-plugins 通过：10 个扩展点 / 零副作用 / 热加载 / 账本 / 拒绝可见' : `✗ verify-plugins 失败：${failures} 条断言不通过`}`);
+console.log(`\n${failures === 0 ? '✓ verify-plugins 通过：扩展点 / 统一注册中心 / scope 分离 / describe / 热加载 / 拒绝可见' : `✗ verify-plugins 失败：${failures} 条断言不通过`}`);
 process.exit(failures === 0 ? 0 : 1);

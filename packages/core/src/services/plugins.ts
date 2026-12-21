@@ -3,14 +3,14 @@
  *
  * 职责：
  * - 读 `registry.json` + 扫安装目录（孤儿检测），算出每个插件的运行时状态
- * - 按会话解析可用插件集合（`requires.plugins` 校验，**绝不代勾**）
+ * - 按会话解析可用插件集合（active ∧ `config.plugins`，**绝不代勾**）
  * - 监听注册表变化并驱动 `reload()`（server / web facet 立即生效；worker / extension 待下次 spawn）
  *
  * 与本文件的分工：**`startPluginRuntime()`（在 `services/plugin-extensions.ts`）负责
  * 真正 import 并在四个装载点执行注册**；本文件只负责"目录 → 快照/状态"与按会话裁剪。
  */
 
-import { existsSync, readFileSync, readdirSync, statSync, watch, type FSWatcher } from 'node:fs';
+import { existsSync, readdirSync, statSync, watch, type FSWatcher } from 'node:fs';
 import path from 'node:path';
 import {
   describePluginState,
@@ -32,7 +32,6 @@ import type {
   ResolvedPlugin,
 } from '@shinexsf/pi-plugin-types';
 import type {
-  PluginDependencyDTO,
   PluginDetailDTO,
   PluginEntryDTO,
 } from '@pi-agent-platform/api-types';
@@ -225,72 +224,18 @@ export function toPluginEntryDTO(plugin: LoadedPlugin): PluginEntryDTO {
     entries: Object.fromEntries(
       PLUGIN_FACET_NAMES.map((facet) => [facet, detectFacetEntry(plugin.entry.dir, facet)]),
     ) as Record<PluginFacetName, FacetEntryPoint>,
-    requires: manifest?.requiresPlugins ?? {},
     dir: plugin.entry.dir,
   };
 }
 
 /**
- * 判定一个 pi 插件是否已安装。
- *
- * 判定顺序（与 pi 自己的解析一致）：
- * 1. `<agentDir>/settings.json` 的 `packages`（剥 `npm:` 前缀）—— 用户显式装的
- * 2. `<agentDir>/npm/node_modules/<pkg>` —— 安装产物落地
- *
- * 两者都查不到 → `false`；settings 读不出来 → `null`（"我不知道" ≠ "没装"）。
- */
-export function resolveDependency(
-  name: string,
-  range: string,
-  agentDir: string,
-): PluginDependencyDTO {
-  let settingsReadable = true;
-  let packages: string[] = [];
-  try {
-    const raw = readFileSync(path.join(agentDir, 'settings.json'), 'utf-8');
-    const parsed = JSON.parse(raw) as { packages?: unknown };
-    if (Array.isArray(parsed.packages)) {
-      packages = parsed.packages.filter((p): p is string => typeof p === 'string');
-    }
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    // 文件不存在 = 没装任何扩展，这是可判定的 false；其它错误才算"未知"。
-    if (code !== 'ENOENT') settingsReadable = false;
-  }
-
-  const stripNpm = (spec: string) => spec.replace(/^npm:/, '');
-  if (packages.some((spec) => stripNpm(spec).split('@')[0] === name || stripNpm(spec).startsWith(`${name}@`) || stripNpm(spec) === name)) {
-    return { name, range, installed: true, via: 'settings', version: readInstalledVersion(agentDir, name) };
-  }
-
-  const nested = path.join(agentDir, 'npm', 'node_modules', name, 'package.json');
-  if (existsSync(nested)) {
-    return { name, range, installed: true, via: 'node_modules', version: readInstalledVersion(agentDir, name) };
-  }
-
-  return { name, range, installed: settingsReadable ? false : null };
-}
-
-/** 读 `<agentDir>/npm/node_modules/<pkg>/package.json` 的版本（读不到就不报版本）。 */
-function readInstalledVersion(agentDir: string, name: string): string | undefined {
-  try {
-    const raw = readFileSync(path.join(agentDir, 'npm', 'node_modules', name, 'package.json'), 'utf-8');
-    const version = (JSON.parse(raw) as { version?: unknown }).version;
-    return typeof version === 'string' ? version : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * 单个插件的详情视图：声明 + 入口探测 + 依赖安装状态。
+ * 单个插件的详情视图：声明 + 入口探测。
  *
  * 只读：不写 registry、不动目录。`null` 表示 registry 里没有这个 id。
  */
 export function describePluginDetail(
   pluginsDir: string,
   id: string,
-  agentDir: string,
 ): PluginDetailDTO | null {
   const snapshot = getPluginSnapshot(pluginsDir);
   const plugin = snapshot.plugins.find((p) => p.entry.id === id);
@@ -301,14 +246,9 @@ export function describePluginDetail(
     PLUGIN_FACET_NAMES.map((facet) => [facet, detectFacetEntry(plugin.entry.dir, facet)]),
   ) as Record<PluginFacetName, FacetEntryPoint>;
 
-  const dependencies = Object.entries(plugin.manifest?.requiresPlugins ?? {}).map(([name, range]) =>
-    resolveDependency(name, range, agentDir),
-  );
-
   return {
     plugin: toPluginEntryDTO(plugin),
     entryPoints,
-    dependencies,
     manifestPath: path.join(plugin.entry.dir, 'package.json'),
     registryEntry: {
       id: plugin.entry.id,
@@ -333,25 +273,20 @@ export function facetSupportMap(): Record<PluginFacetName, 'loaded' | 'declared-
  * 通过条件（全部满足）：
  * 1. 插件在 registry 里处于 active
  * 2. **该 agent 的 `plugins` 启用列表里有它**（缺失即空 = 一个都不启用）
- * 3. 全部 `requires.plugins`（pi 扩展名）既已装在 pi、又在该 agent 的 `extensions` 里
+ *
+ * 平台不代管 pi 原生扩展依赖（`requires.plugins` 已移除）：插件与 pi 原生扩展
+ * 由用户分别在 `config.plugins` / `config.extensions` 里启用。
  *
  * 校验失败不代勾：**声明 ≠ 启用**。
  *
- * @param enabledPlugins        该 agent 启用的平台插件 id（`config.plugins`）
- * @param installedPiExtensions pi 里已安装的 pi 插件名（settings.json 的 packages/extensions）
- * @param agentExtensions       该 agent 允许使用的 pi 插件名（`config.extensions`）
+ * @param enabledPlugins 该 agent 启用的平台插件 id（`config.plugins`）
  */
 export function resolveSessionPlugins(options: {
   snapshot: PluginSnapshot;
   enabledPlugins?: readonly string[];
-  agentExtensions: readonly string[];
-  installedPiExtensions: readonly string[];
 }): ResolvedPlugin[] {
-  const { snapshot, enabledPlugins, agentExtensions, installedPiExtensions } = options;
+  const { snapshot, enabledPlugins } = options;
   if (snapshot.disabledByFlag) return [];
-
-  const installed = new Set(installedPiExtensions.map((n) => n.toLowerCase()));
-  const enabledByAgent = new Set(agentExtensions.map((n) => n.toLowerCase()));
   const chosen = new Set((enabledPlugins ?? []).map((id) => id.toLowerCase()));
 
   return snapshot.plugins.map((plugin) => {
@@ -363,14 +298,6 @@ export function resolveSessionPlugins(options: {
     // server / web facet 是进程级全局资源，不受这里影响。
     if (!chosen.has(plugin.entry.id.toLowerCase())) {
       return { ...base, enabled: false, reason: '该 agent 未启用此插件' };
-    }
-    const missing = Object.keys(plugin.manifest?.requiresPlugins ?? {}).filter((name) => {
-      const key = name.toLowerCase();
-      if (!installed.has(key)) return true;
-      return !enabledByAgent.has(key);
-    });
-    if (missing.length > 0) {
-      return { ...base, enabled: false, reason: `依赖未启用: ${missing.join(', ')}` };
     }
     const extensionPath = plugin.facets.extension ? path.join(plugin.entry.dir, 'extension', 'index.js') : undefined;
     const workerPath = plugin.facets.worker ? path.join(plugin.entry.dir, 'worker', 'index.js') : undefined;

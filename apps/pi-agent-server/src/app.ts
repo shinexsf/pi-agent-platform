@@ -51,7 +51,7 @@ export interface ServerAppDeps {
   templateRepo: TemplateRepo;
   attachmentStore: AttachmentStore;
   workerPool: WorkerPool;
-  /** 宿主能力面（入口实现）；插件经它访问内核 —— 四个面，不是死接口。 */
+  /** 宿主能力面（入口实现）；插件经它访问内核 —— 八个能力面 + 事件出口，不是死接口。 */
   hostApi: HostApi;
 }
 
@@ -88,7 +88,7 @@ export async function createServerApp(deps: ServerAppDeps): Promise<ServerApp> {
   app.route('/api/config', createConfigRouter(config));
   app.route('/api/templates', createTemplatesRouter(templateRepo));
   // 插件只读视图（安装只能走 pi-server plugin；本路由无写端点）
-  app.route('/api/plugins', createPluginsRouter({ pluginsDir: config.pluginsDir, agentDir: config.agentDir }));
+  app.route('/api/plugins', createPluginsRouter({ pluginsDir: config.pluginsDir }));
   app.route('/api/sessions', createSessionPluginsRouter({ workerPool, agentRepo, sessionRepo }));
   // 通知收件箱已下沉为 bundled 插件 `notifications`（change: plugin-mechanism-v2 之后第一块）：
   // 表、端点（`/api/p/notifications/*`）、反向方法 `notifications.post` 都归它。
@@ -115,6 +115,10 @@ export async function createServerApp(deps: ServerAppDeps): Promise<ServerApp> {
     actionsHttpEnabled: () => config.actionHttpEnabled,
     // R3：插件注册的反向方法挂到 worker→master 分发表（内核不暴露 WorkerPool）。
     registerService: (source, kind, handlers) => workerPool.registerService(source, { kind }, handlers),
+    // 卸载/回滚：整组撤销该插件的反向方法。
+    unregisterService: (source) => {
+      workerPool.unregisterService(source);
+    },
     // R4：迁移台账（卸载时提示"留下的表"）。
     recordMigration: (pluginId, name) => recordPluginMigration(raw, pluginId, name),
     // 插件私有可写目录（装载前创建）：bundled 插件装在 dist/ 下，升级会覆盖，状态必须另处存放。

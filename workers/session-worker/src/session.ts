@@ -35,27 +35,11 @@ import { resolveBuiltinExtensionInjection } from './builtin-extensions.js';
 import { loadSelectedMcpServers } from './mcp-catalog.js';
 import { logger } from './logger.js';
 
-/**
- * 浏览器 `emit` 的分发入口；返回插件是否注册了处理器。
- *
- * 走的是 worker 侧方法注册表（`<id>.emit`）——与 master 主动调这条路
- * 完全同一条分发路径，没有单独的"插件消息通道"。
- */
-export async function emitToPluginMessage(key: string, name: string, data: unknown): Promise<boolean> {
-  if (!hasPluginMethod(key, 'emit')) return false;
-  try {
-    await callPluginMethod(key, 'emit', [{ name, data }]);
-    return true;
-  } catch (err) {
-    logger.error({ key, name, err: String(err) }, 'plugin emit handler failed');
-    return false;
-  }
-}
 import type { WorkerEvent, WorkerEventKind, WorkerPluginSpec } from '@pi-agent-platform/ipc-protocol';
 import type { PluginWorkerBridge } from '@shinexsf/pi-plugin-types';
 import { createActionTools, warnDeferredWithoutToolSearch } from './action-tools.js';
 import { createServerTools, type CallMasterFn } from './tools.js';
-import { callPluginMethod, forwardRegistry, hasPluginMethod, registerPluginMethod } from './methods.js';
+import { forwardRegistry, registerPluginMethod } from './methods.js';
 
 export type EventEmitter = (event: Omit<WorkerEvent, 'kind'>) => void;
 
@@ -433,13 +417,13 @@ export async function createSession(
             extension?: unknown;
             activate?: unknown;
           };
-          // 主形态：`export default { init(pi, host) }`；函数形态继续认（见 worker facet 注释）。
+          // 主形态：`export default { init(pi, { bridge }) }`；函数形态继续认（见 worker facet 注释）。
           const def = mod.default as { init?: unknown } | ((pi: unknown, ctx: unknown) => unknown) | undefined;
           const fn =
             typeof def === 'function'
               ? def
               : (def?.init ?? mod.extension ?? mod.activate);
-          if (typeof fn !== 'function') throw new Error('extension facet 未导出 init（期望 `export default { init(pi, host) }`）');
+          if (typeof fn !== 'function') throw new Error('extension facet 未导出 init（期望 `export default { init(pi, { bridge }) }`）');
           await (fn as (pi: unknown, ctx: unknown) => unknown)(pi, { bridge: bridgeFor(p) });
           logger.info({ pluginId: p.id }, 'extension facet loaded');
         } catch (err) {
@@ -549,8 +533,8 @@ export async function createSession(
   // prompt + no skills, regardless of what's on disk.
   await resourceLoader.reload();
 
-  // worker facet：与 extension facet 不同，它不是 pi 扩展，只是“同进程的旁观者”，
-  // 只能通过 bridge 看事件/发事件。失败同样只隔离自己。
+  // worker facet：与 extension facet 不同，它不是 pi 扩展，只是“同进程的旁观者”；
+  // 契约只有 `init({ bridge, log })`（能力面对它不可见，需要 server 能力走 bridge.call）。失败同样只隔离自己。
   for (const p of enabledPlugins) {
     if (!p.workerPath) continue;
     try {
@@ -558,12 +542,12 @@ export async function createSession(
         default?: unknown;
         activate?: unknown;
       };
-      // 主形态：`export default { init(host) }`（与 server facet 同形）。
+      // 主形态：`export default { init({ bridge, log }) }`。
       // 函数形态（`export default (ctx) => …` / `activate`）继续认 —— 这是**形状**兼容，
       // 不是"声明双源"：两者都只有一个 init 动作。
       const def = mod.default as { init?: unknown } | ((ctx: unknown) => unknown) | undefined;
       const fn = typeof def === 'function' ? def : (def?.init ?? mod.activate);
-      if (typeof fn !== 'function') throw new Error('worker facet 未导出 init（期望 `export default { init(host) }`）');
+      if (typeof fn !== 'function') throw new Error('worker facet 未导出 init（期望 `export default { init({ bridge, log }) }`）');
       await (fn as (ctx: unknown) => unknown)({ bridge: bridgeFor(p), log: logger });
       logger.info({ pluginId: p.id }, 'worker facet loaded');
     } catch (err) {

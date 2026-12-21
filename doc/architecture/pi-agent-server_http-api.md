@@ -109,49 +109,68 @@ interface SessionContextDTO {
 
 插件机制的完整语义见 [插件架构](pi-agent-server_plugins.md)、[运行期扩展点](pi-agent-server_plugins-runtime.md) 与 [使用手册](pi-agent-server_plugins-manual.md)。这里只列端点。
 
-**两类信息别弄混**：`/api/plugins*` 是**安装事实**（只读、与装载无关），**不含任何运行期注册项**；菜单/页面/端点/槽位/工具卡片全部从下面四个 `extensions` / `p` 端点拿。
+**两类信息别弄混**：`/api/plugins*` 是**静态安装/装载事实**（只读，不含运行期注册项）；页面/路由/槽位/工具卡/通知等运行期贡献全部从下面的 `extensions` / `p` 端点拿。
 
-**身份约定**：插件 id 是完整 npm 包名（如 `@shinexsf/plugin-im`），`key` 是插件自声明的 `piServer.key`（如 `im`）。路由前缀、资源 URL、页面路径一律用 `<key>`；`/api/extensions` 与插件 DTO 同时带 `pluginId`（或 `id`）与 `key`。所有插件只来自 registry（`source: npm | local`），平台包不携带随包插件。
+**身份约定**：插件 id 是完整 npm 包名（如 `@shinexsf/plugin-im`），`key` 是插件自声明的 `piServer.key`（如 `im`）。路由前缀、资源 URL、方法/服务/bus 前缀、默认工具名一律用 `<key>`；`/api/extensions` 与插件 DTO 同时带 `pluginId`（或 `id`）与 `key`。所有插件只来自 registry（`source: npm | local`），平台包不携带随包插件。
 
 | 端点 | 方法 | 说明 |
 |---|---|---|
-| `/api/plugins` | GET | registry 快照（`status` / `version` / `detail` / `declared` / `registered`）；**全局视图，不含注册项** |
-| `/api/plugins/reload` | GET | 手工失效内存快照（registry 变更也会被 `fs.watch` 自动失效） |
-| `/api/plugins/<key>` | GET | **单插件详情**：`plugin`（含 `key` / `declaredFacets` / `switches` / `loadedFacets` / `entries`）+ `entryPoints` + `dependencies`（依赖安装三态）+ `manifestPath` + `registryEntry`；`<key>` = `piServer.key`，未知 → 404 |
-| `/api/plugins/<key>/extensions` | GET | 该插件的全部注册项（`menus` / `pages` / `routes` / `surfaces` / `toolCards`）+ `rejected[]` + `registerError` + **`interop`**（该插件声明/订阅的 topic、提供的 service）；未装载 → 空集合（不 404）；`<key>` = `piServer.key` |
-| `POST /api/extensions/reload` | 重装插件运行期（`pi-server plugin reload`）；**不重启 server** |
-| `/api/extensions` | GET | **全局**注册项聚合：`menus[]`（`{pluginId, def}`，已排序）+ `pages[]` + **`revs`**（每插件 `web/` 版本串，浏览器侧拼 `?v=` 破 ESM 缓存）；web 端导航唯一入口 |
-| **`/api/runtime/interop`** | GET | **插件互操作全表**：`topics[]`（topic / owner / `declaredBy` / 订阅数 / pending / 末次发布）+ `services[]`（`{name, owner}`）。排查"谁在听/谁提供"的唯一入口，与 `/api/runtime/methods`（面 worker 的私有方法）**不是一张表** |
-| `/api/sessions/:id/extensions` | GET | **会话级**注册项：`surfaces[]` / `toolCards[]`，只保留该会话 `enabled` 的插件；占位会话 → 空 |
-| `/api/sessions/:id/plugins` | GET | 会话级解析结果：只返回该会话 `enabled` 的插件（依赖未启用 → 不出现） |
-| `/api/sessions/:id/plugins/emit` | POST | 浏览器 → 插件：`{ pluginId, name, data }` |
-| `/plugins/<key>/web/<file>` | GET | 插件 web facet 静态资产（同源托管；`<key>` 通过插件快照反查目录，带路径穿越与扩展名白名单校验） |
-| `/plugin-page/<key>/<page>` | GET | 插件页面入口（SPA 静态路由，未验证 pageId 是否存在—— 客户端自行处理） |
-| `/api/p/<key>/*` | ANY | 插件 HTTP 端点（启动时注册的**唯一**分发器；未启用 → 404 `not-enabled`，未匹配 → 404） |
+| `/api/plugins` | GET | 静态事实：`{ plugins: PluginEntryDTO[], disabledByFlag, pluginsDir, facetSupport }`；每条含 `id` / `key` / `version` / `source` / `status` / `reason?` / `description?` / `author?` / `homepage?` / `facets` / `declaredFacets` / `loadedFacets` / `entries` / `dir`；`switches` 为历史兼容字段恒为 `{}`（facet 级开关已废弃，页面不展示）（`requires` 已删） |
+| `/api/plugins/reload` | GET | 强制重读 registry 快照（registry 变更也会被 `fs.watch` 自动失效） |
+| `/api/plugins/<key>` | GET | **单插件详情**：`{ detail: { plugin, entryPoints, manifestPath, registryEntry } }`（无 `dependencies`）；`<key>` = `piServer.key`，未知 → 404 |
+| `/api/plugins/<key>/extensions` | GET | 统一运行期注册中心单插件完整贡献：`{ pluginId, key, loaded, extensions: { menus, pages, headerActions, routes, surfaces, toolCards, rejected[], registerError? }, interop: { topics, services }, actions: PluginActionDTO[], reverseMethods: string[], static: { facets, declaredFacets, loadedFacets, skillPaths, entryPoints, workerPath?, extensionPath?, actionDescriptors[] } \| null, declared: { worker?, extension?, errors? }, rejected[], registerError? }`；未装载返回空集合（不 404）。worker/extension 真实运行期注册采集不到（详情页提示运行后看会话资源），`declared` 只是可选 `describe()` 静态声明 |
+| `/api/extensions` | GET | **全局**注册项聚合（**只 global scope**）：`{ pages[], headerActions[], surfaces[], menus[], disabledByFlag, revs }`。`pages` 已摊平导航字段（`pluginId` / `key` 与页面字段同级）；`headerActions` = `{ pluginId, key, ...def }`；`surfaces` 只含**插件空间**槽位（`scope: global`），每项带服务端生成的 `url`；`menus` 为兼容旧客户端保留；`revs` 是插件 id → `web/` 内容版本串 |
+| `/api/extensions/reload` | GET / POST | 重装插件运行期（`pi-server plugin reload`）；不重启 server |
+| `/api/sessions/:id/plugins` | GET | 会话级解析结果：`{ disabledByFlag, placeholder?, plugins: PluginEntryDTO[] }`（仅 `enabled` 插件）；占位会话（无行）返回全部 active 插件 |
+| `/api/sessions/:id/extensions` | GET | 会话级注册项（**只 session scope**）：`{ surfaces[], toolCards[], disabled, disabledByFlag, placeholder?, revs }`；`surfaces` 仅平台空间 `chat.rail.right`（不泄漏 global 插件空间），每项为摊平形状 `{ pluginId, key, ...def }`，只保留该会话 enabled 的插件；占位会话返回全部 active 插件的会话级注册项 |
+| ~~`/api/sessions/:id/plugins/emit`~~ | ~~POST~~ | **已删除**：浏览器 `host.data.emit` 上行链路移除；浏览器→worker 改用插件 HTTP `/api/p/<key>/*` → server facet `host.sessions.call(sessionId, '<key>.<method>')`，worker→浏览器只保留 SSE 下行 |
+| `/api/runtime/methods` | GET | IPC 方法总览：worker forward 表（核心 `__core__.*` + 插件 `<key>.*`）与 master reverse 表（含动作方法的 `reach`） |
+| `/api/runtime/actions` | GET | 动作目录：`{ actions: [{ name, owner, scope, reverse, service, hasTool, toolName, http, hasParams }] }`；`name` 为 `<key>.<action>` |
+| `/api/runtime/interop` | GET | 插件互操作全表：`{ topics[], services[] }`（topic / owner / `declaredBy` / 订阅数 / pending / 末次发布；service 的 name / owner / namespace?）。与 `/api/runtime/methods` 不是一张表 |
+| `/api/p/<key>/*` | ANY | 插件 HTTP 端点唯一分发器：承载 `host.http.route`（段级模式）与开启时的动作 HTTP 面；未启用或未匹配 → 404（响应体带 `hasRoutes` 等诊断） |
+| `/api/p/<key>/<path>` | POST | 动作 `http` 投影（精确路径、body = params、400 参数错、500 handler 错、404 开关关闭）；全局开关 `PI_SERVER_ACTION_HTTP=1` 默认关 |
+| `/plugins/<key>/web/<file>` | GET | 插件 web facet 静态资产（同源托管；按 key 快照反查目录，带路径穿越与扩展名白名单校验；`cache-control: no-cache`） |
+| `/plugin-page/<key>/<page-id>` | GET | 旧式插件页的前端兜底路由（SPA 内部路由；url 中 `<page-id>` 形如 `<key>/<id>` 由客户端处理，服务端不校验 pageId） |
 
 ```jsonc
 // GET /api/plugins（列表，顶层带 facetSupport 与 pluginsDir）
-{ "plugins": [{ "id": "@shinexsf/plugin-demo", "key": "demo", "source": "npm", "status": "active",
-                "description": "…", "declaredFacets": ["extension","web"],
-                "switches": {}, "loadedFacets": ["extension","web"],
-                "entries": { "web": { "path": "…/web/<entry>.js", "exists": true, "candidates": ["…"] } },
-                "requires": { "billion-context-pi": ">=0.1.0" },
-                "dir": "…", "installedAt": "…" }],
-  "disabledByFlag": false, "pluginsDir": "/root/.pi/server/plugins",
+{ "plugins": [{ "id": "@shinexsf/plugin-preview", "key": "preview", "version": "0.1.0",
+                "source": "npm", "status": "active",
+                "declaredFacets": ["server","web"], "switches": {},
+                "loadedFacets": ["server","web"],
+                "entries": { "server": { "path": "…/server/index.js", "exists": true, "candidates": ["…"] },
+                             "web": { "path": "…/web/<mountKey>.js", "exists": true, "candidates": ["…"] } },
+                "dir": "…" }],
+  "disabledByFlag": false, "pluginsDir": "/home/…/.pi/server/plugins",
   "facetSupport": { "server": "loaded", "worker": "loaded", "extension": "loaded", "web": "loaded" } }
 
-// GET /api/extensions（全局注册项；每项带 pluginId 包名 + key 内部 key）
-{ "menus": [{ "pluginId": "@shinexsf/plugin-demo", "key": "demo", "def": { "id": "demo", "label": "演示页", "page": "about", "order": 1050 } }],
-  "pages": [{ "pluginId": "@shinexsf/plugin-demo", "key": "demo", "def": { "id": "about", "title": "演示页", "entry": "page" } }] }
+// GET /api/extensions（全局注册项）
+{ "pages": [{ "pluginId": "@shinexsf/plugin-notifications", "key": "notifications",
+              "id": "notifications/notifications", "entry": "page", "path": "/notifications",
+              "label": "通知", "icon": "bell", "order": 10 }],
+  "headerActions": [{ "pluginId": "@shinexsf/plugin-notifications", "key": "notifications",
+                      "id": "inbox", "icon": "bell", "title": "通知", "component": "panel",
+                      "order": 10, "badge": { "endpoint": "/unread-count" } }],
+  "surfaces": [{ "pluginId": "@shinexsf/plugin-channel-mock", "key": "channel-mock",
+                 "slot": "im.channel.create", "id": "mock-create", "title": "Mock",
+                 "component": "create", "url": "/plugins/channel-mock/web/create.js?v=…" }],
+  "menus": [], "disabledByFlag": false,
+  "revs": { "@shinexsf/plugin-preview": "…" } }
 
-// GET /api/sessions/:id/extensions（会话级）
-{ "surfaces": [{ "pluginId": "@shinexsf/plugin-demo", "key": "demo", "def": { "id": "hud", "slot": "chat.rail.right", "entry": "panel", "title": "HUD", "icon": "layers", "order": 20 } }],
-  "toolCards": [{ "pluginId": "demo-tool-card", "def": { "tool": "sendFileToUser", "mode": "replace", "entry": "card" } }],
-  "disabled": {}, "disabledByFlag": false, "placeholder": false }
+// GET /api/sessions/:id/extensions（会话级，已按插件集过滤；每项为摊平形状）
+{ "surfaces": [{ "pluginId": "@shinexsf/plugin-preview", "key": "preview",
+                 "slot": "chat.rail.right", "id": "preview.rail", "title": "预览",
+                 "entry": "panel", "order": 30 }],
+  "toolCards": [],
+  "disabled": { "@shinexsf/plugin-admin": "该 agent 未启用此插件" },
+  "disabledByFlag": false, "placeholder": false,
+  "revs": { "@shinexsf/plugin-preview": "…" } }
 
-// GET /api/sessions/:id/plugins
+// GET /api/sessions/:id/plugins（会话级解析结果）
 { "disabledByFlag": false, "placeholder": false,
-  "plugins": [{ "id": "@shinexsf/plugin-demo", "key": "demo", "enabled": true, "facets": { "extension": true, "web": true }, "slots": [...] }] }
+  "plugins": [{ "id": "@shinexsf/plugin-preview", "key": "preview", "version": "0.1.0",
+                "source": "npm", "status": "active", "declaredFacets": ["server","web"],
+                "loadedFacets": ["server","web"], "dir": "…" }] }
 ```
 
 ## 流式响应

@@ -128,12 +128,12 @@ interface WorkerEvent { kind: 'event'; event: WorkerEventKind; data?: unknown }
 |---|---|---|
 | ① 会话行对齐 | `sessionId` / `model` / `thinkingLevel` / `config` / `existingSessionPath` | `sessions` 行（新会话时取 agent 创建它的那份配置） |
 | ② 平台注入 | `workspacePath` | 不进表。取自 agent（工作目录跟随 agent）；动作工具的描述符挂在第 ③ 段的 `plugins[i].actions` 上 |
-| ③ 派生 | `plugins` | **必须**由 ① 的 `config.extensions` 派生 |
+| ③ 派生 | `plugins` | **必须**由 ① 的 `config.plugins` 派生（`config.extensions` 是 pi 原生扩展白名单） |
 
 两条硬约束：
 
 - **`workspacePath` 是唯一来自 `agents` 表的字段**；其余全部来自会话行。会话是运行时主体，agent 只在建会话那一刻提供初始值
-- **`plugins` 不能独立传入**。它由 `config.extensions` 在同一函数内派生，调用方拿不到第二份列表——这样"config 用会话行、插件用 agent"的双源漂移在形状上就不成立（该 bug 曾真实存在：respawn 时 config 走会话行、插件走 agent，改 agent 的 extensions 会漂移已存在会话的插件集合）
+- **`plugins` 不能独立传入**。它由 `config.plugins` 在同一函数内派生，调用方拿不到第二份列表——这样"config 用会话行、插件用 agent"的双源漂移在形状上就不成立（该 bug 曾真实存在：respawn 时 config 走会话行、插件走 agent，改 agent 的插件启用列表会漂移已存在会话的插件集合）
 
 `existingSessionPath` 缺省即"全新会话"（没有历史可载入），不需要为跳过位置参数而传 `undefined`。
 
@@ -197,7 +197,7 @@ SSE 事件名与插件内部 key 解耦：改 key / 改包名不影响前端监�
 
 | 职责 | 实现 |
 |---|---|
-| **拼前缀** | `bridge.registerMethod('emit', h)` → 注册为 `<本插件 key>.emit` |
+| **拼前缀** | `bridge.registerMethod('scan', h)` → 注册为 `<本插件 key>.scan` |
 | **解前缀** | 分发时剥掉前缀，handler 收到的就是自己注册的名字 |
 | **限制可调面** | `bridge.call(method, args)` 只走反向表；正向方法名会得到 `unknown method` |
 
@@ -207,7 +207,7 @@ SSE 事件名与插件内部 key 解耦：改 key / 改包名不影响前端监�
 - `registerMethod(name, handler)` —— 注册本插件可被调用的方法，有回执、有顺序
 - `call(method, args)` —— 调 master 反向方法
 
-平台没有"插件专用通道"这种东西：浏览器投递到插件的能力走 `POST /api/sessions/:id/plugins/emit`，最终落到插件自己注册的 `<key>.emit`，与 master 主动调走同一张表、同一条分发路径。没有接收者就是 `unknown method`，不是静默成功。
+浏览器触发插件逻辑没有专用上行通道：原先的 `POST /api/sessions/:id/plugins/emit` → `<key>.emit` 已删除；浏览器改调插件自己的 server HTTP（`/api/p/<key>/*`），由 server facet 用 `host.sessions.call(sessionId, '<key>.<method>', args)` 走 master 正向调用。worker/extension 向浏览器只保留 `bridge.emit` → SSE 单向下行。
 
 ## 通道时序
 
@@ -234,11 +234,13 @@ sequenceDiagram
     M->>B: 渠道下发 / 落地
     M->>W: reverse-response ok
 
-    B->>M: POST /sessions/:id/plugins/emit
-    M->>W: call <key>.emit
-    W->>P: handler(params)
+    B->>M: POST /api/p/<key>/*（插件 own HTTP）
+    M->>W: call <key>.<method>（server facet host.sessions.call）
+    W->>P: forward handler(params)
     P-->>W: 返回值
     W-->>M: response ok
+    W->>M: event plugin_event（bridge.emit，仅下行）
+    M->>B: SSE event: plugin
 ```
 
 ## 与 pi 自带 RPC 模式的区别

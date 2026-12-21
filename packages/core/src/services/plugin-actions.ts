@@ -5,11 +5,11 @@
  *
  * | 字段 | 谁会看到 | 缺省 |
  * |---|---|---|
- * | `reverse` | 自己插件的 worker（反向方法 `<id>.<action>`） | `true` |
+ * | `reverse` | 自己插件的 worker（反向方法 `<key>.<action>`） | `true` |
  * | `scope` | 只约束 `reverse` 的来源（`own` 只有自己 / `public` 谁都能调） | `'own'` |
  * | `service` | 别的插件的 server facet（`host.services`） | `false` |
  * | `tool` | 模型（pi 工具，经 worker → reverse 执行） | `null` |
- * | `http` | 外部客户端（`POST /api/p/<id>/<path>`） | `null` |
+ * | `http` | 外部客户端（`POST /api/p/<key>/<path>`） | `null` |
  *
  * 默认值判据：**漏了会静默坏的面默认开（reverse），漏了会明确报错的面默认关（service/tool/http）**。
  *
@@ -35,7 +35,7 @@ export type ActionReach = 'own' | 'public';
 /** 工具描述符 = IPC 契约里的 `ActionDescriptor`（同一形状，避免两份）。 */
 export type ActionToolDescriptor = ActionDescriptor;
 
-/** 一条已登记动作（全名 = `<pluginId>.<action>`）。 */
+/** 一条已登记动作（全名 = `<key>.<action>`）。 */
 export interface ActionRecord {
   pluginId: string;
   /** 插件内部 key（动作全名 / 工具名前缀）。 */
@@ -48,7 +48,7 @@ export interface ActionRecord {
   reverse: boolean;
   reach: ActionReach;
   service: boolean;
-  /** service 投影的发现标签（`<定义方 pluginId>.<接口名>`），缺省不带。 */
+  /** service 投影的发现标签（`<定义方 key>.<接口名>`），缺省不带。 */
   namespace?: string;
   tool?: ActionToolSpec;
   /** 已推导好的子路径（含前导 `/`）。 */

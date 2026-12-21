@@ -268,7 +268,7 @@ async function setSessionModel(sessionId: string, provider: string, modelId: str
 
 **插件集合也挂在 Session 上**（`session.plugins` = 本次 spawn 实际下发的那份），任何「该会话有哪些插件」的查询都读它，不回读 agent 表。
 
-**插件集合同样按快照推导**：`plugins` 由本次下发的 `config.extensions` 派生（同一个函数里算出来，调用方拿不到第二份列表），因此 respawn 时 agent 的 `extensions` 改了也不会漂移已存在会话的插件集合。下发给 worker 的是**完整**列表（含 `enabled: false` + `reason`），worker 侧过滤并记一行日志——单会话日志因此能回答"这个插件为什么没装载"。
+**插件集合同样按快照推导**：`plugins` 由本次下发的 `config.plugins` 派生（同一个函数里算出来，调用方拿不到第二份列表），因此 respawn 时 agent 的 `plugins` 改了也不会漂移已存在会话的插件集合。注意 `config.extensions` 是 pi 原生扩展白名单（由用户自行启用，平台不代管依赖——`requires.plugins` 已删除），与平台插件列表 `config.plugins` 是两套字段。下发给 worker 的是**完整**列表（含 `enabled: false` + `reason`），worker 侧过滤并记一行日志——单会话日志因此能回答"这个插件为什么没装载"。
 
 ## Session title 双向同步（pi 原生命名）
 

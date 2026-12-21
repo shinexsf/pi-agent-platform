@@ -70,18 +70,18 @@ export type WorkerMethod =
   | 'getSessionTree'
   | 'navigateSessionTree';
 // NOTE: there is deliberately no `pluginEmit` method. A plugin's downlink is its OWN
-// registered method (`<pluginId>.emit`), so "who can receive this" is answered
+// registered method (`<key>.emit`), so "who can receive this" is answered
 // by the registry instead of by a special-cased platform method.
 //
 // Wire naming (two disjoint spaces, no bare names):
 //   core   → `__core__.<WorkerMethod>`
-//   plugin → `<pluginId>.<name>`
+//   plugin → `<key>.<name>`
 
 /** Full wire name of a core method. */
 export type CoreMethodFullName = `__core__.${WorkerMethod}`;
 
 export interface CallRequest extends CallEnvelope<'call'> {
-  /** `CoreMethodFullName` for kernel methods, `<pluginId>.<name>` for plugin ones. */
+  /** `CoreMethodFullName` for kernel methods, `<key>.<name>` for plugin ones. */
   method: string;
 }
 
@@ -251,13 +251,13 @@ export function coreMethodName(name: WorkerMethod): string {
   return `${CORE_METHOD_NAMESPACE}.${name}`;
 }
 
-/** Full wire name of a plugin-contributed method (`<pluginId>.<name>`).
+/** Full wire name of a plugin-contributed method (`<key>.<name>`).
  *  Plugins only ever write short names; the prefix is the host's job. */
 export function pluginMethodName(pluginId: string, name: string): string {
   return `${pluginId}.${name}`;
 }
 
-/** The `<pluginId>.` prefix every plugin-contributed method must carry.
+/** The `<key>.` prefix every plugin-contributed method must carry.
  *  No `plugin.` segment: that prefix used to live only in IPC and made the same action
  *  carry two different strings (service vs reverse). */
 export function pluginMethodPrefix(pluginId: string): string {

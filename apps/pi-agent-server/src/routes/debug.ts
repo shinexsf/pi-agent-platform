@@ -19,8 +19,6 @@ function redactSecretConfig(config: Record<string, unknown>): Record<string, unk
   if (typeof secret !== 'string') return config;
   return { ...config, secret: undefined, secretEnding: secret.slice(-4) };
 }
-import { extractExtensionNames, readSettings } from '@pi-agent-platform/core';
-import { getPluginSnapshot, resolveSessionPlugins } from '@pi-agent-platform/core';
 
 export function createDebugRouter(
   workerPool: WorkerPool,

@@ -5,7 +5,7 @@
 > - **平台侧机制** → [插件运行期 v2](pi-agent-server_plugins-runtime.md)
 > - **作者契约** → [插件作者契约 v2](pi-agent-server_plugins-manual.md)
 >
-> 保留本文的理由：装载流程 / 会话级依赖闸门 / 双向窄桥这三块**没有变**，是理解 v2 的背景。
+> 保留本文的理由：装载流程 / 会话级依赖闸门 / 双向窄桥这三块**作为历史背景**；`requires.plugins`、`data.emit` 上行、`registrationCount` 断言等已在后续版本删除，现行口径以 v2 文档为准。
 > 已被废弃的部分在正文里逐条标注「v1 已废弃」。
 
 > 一句话：**插件是「一个带 `package.json` 的目录 + 四种可选 facet」**，平台只负责装载、隔离、下发与转发；插件想加工具就写 pi extension，想加 UI 就写 web facet，平台不发明第二套工具 API。

@@ -116,8 +116,8 @@ export function createEventsRouter() {
           // session_info_changed is master-internal (consumed to sync sessions.title
           // in index.ts) — not part of the SSE client contract (design D6).
           if (event.event === 'session_info_changed') return;
-          // 插件事件：事件名改写为 `plugin.<id>.<name>`，载荷原样；带硬上限兜底。
-          // 注意：这个 `plugin.` 段**不随方法名迁移**（方法名是 `<id>.<name>`，事件名不是地址，
+          // 插件事件：SSE 事件名固定为 `plugin`，载荷里带 pluginId / name / data；带硬上限兜底。
+          // 注意：这个 `plugin.` 段**不随方法名迁移**（方法名是 `<key>.<name>`，事件名不是地址，
           // 带前缀是为了跟平台自身事件在同一条 SSE 流里可区分）。改它会打断前端订阅。
           // （节流责任归插件，平台只保证自己不被拖死）。
           if (event.event === 'plugin_event') {
@@ -140,7 +140,7 @@ export function createEventsRouter() {
               serialized = JSON.stringify({ truncated: true, bytes });
             }
             // 固定事件名 `plugin`，插件身份放在载荷里：浏览器端只需挂一个监听器，
-            // 不必为每个 `plugin.<id>.<name>` 动态 addEventListener（EventSource
+            // 不必为每个插件事件动态 addEventListener（EventSource
             // 只对无名事件走 message，动态名无法通配）。
             void stream.writeSSE({
               event: 'plugin',

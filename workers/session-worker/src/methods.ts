@@ -9,7 +9,7 @@
  *  - `core` methods registered by `index.ts` at module load (the 14 forward methods)
  *  - plugin methods registered at session-creation time via `registerPluginMethod`
  *
- * Plugin methods are ALWAYS `<pluginId>.<name>`, kernel methods `__core__.<name>`
+ * Plugin methods are ALWAYS `<key>.<name>`, kernel methods `__core__.<name>`
  * (both enforced by the registry's prefix check). Ownership is the `source` field —
  * never parsed out of the string.
  */
@@ -48,25 +48,4 @@ export function registerPluginMethod(
     (args, ctx) => handler(args, ctx as string | undefined),
   );
   return entry !== undefined;
-}
-
-/**
- * Dispatch a plugin method from inside this worker.
- *
- * Used by the session layer for the one built-in plugin downlink (`emit`), so it
- * goes through exactly the same path a master-initiated call would.
- */
-export async function callPluginMethod(
-  key: string,
-  name: string,
-  args: unknown[],
-): Promise<unknown> {
-  const resolved = forwardRegistry.resolve(pluginMethodName(key, name));
-  if (!resolved.ok) throw new Error(resolved.error);
-  return resolved.handler(args);
-}
-
-/** Does this plugin currently have a handler for `name`? */
-export function hasPluginMethod(key: string, name: string): boolean {
-  return forwardRegistry.resolve(pluginMethodName(key, name)).ok;
 }

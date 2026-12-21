@@ -26,7 +26,6 @@ import type { SessionRunState } from '@pi-agent-platform/shared-types';
 import { readSessionFileTail } from './session-file.js';
 import type { WorkerPluginSpec } from '@pi-agent-platform/ipc-protocol';
 import { coreConfig } from '../config.js';
-import { extractExtensionNames, readSettings } from './extension-utils.js';
 import { pluginActions } from './plugin-actions.js';
 import { getPluginSnapshot, resolveSessionPlugins } from './plugins.js';
 
@@ -54,25 +53,20 @@ const logger = childLogger('session');
  * 解析该会话可用的插件集合（会话级闸门）。
  *
  * 入参是**将要下发给 worker 的那份 config**（会话行快照，或新会话时的 agent 配置），
- * 不是 agent 行本身 —— 这样 `config.extensions` 与插件集合必然同源，
+ * 不是 agent 行本身 —— 这样 `config.plugins` 与插件集合必然同源，
  * respawn 时不会出现"config 用会话行、插件用 agent"的双源漂移。
  *
  * - 解析在 server 单点完成，结果随 `createSession` 一次性下发
- * - `requires.plugins` 只校验，不代用户启用
+ * - 只按 active ∧ `config.plugins` 闸门；平台不代管 pi 原生扩展依赖
  * - 解析失败降为空集合，不阻断建会话
  */
 async function resolvePluginsFromConfig(agentConfig: AgentConfig | undefined): Promise<WorkerPluginSpec[]> {
   try {
     const snapshot = getPluginSnapshot(coreConfig().pluginsDir);
     if (snapshot.disabledByFlag || snapshot.plugins.length === 0) return [];
-    const settings = await readSettings(coreConfig().agentDir);
-    const installed = extractExtensionNames(settings);
-    const agentExtensions = agentConfig?.extensions ?? [];
     const resolved = resolveSessionPlugins({
       snapshot,
       enabledPlugins: agentConfig?.plugins ?? [],
-      agentExtensions,
-      installedPiExtensions: installed,
     });
     for (const p of resolved.filter((r) => !r.enabled && r.reason)) {
       logger.debug({ pluginId: p.id, reason: p.reason }, 'plugin gated off for session');
@@ -265,7 +259,7 @@ async function healPiSessionName(
  *
  * Everything in segment ① comes from the session row (or, for a brand-new session,
  * from the agent it was created from); `workspacePath` is the only field that always
- * comes from the agent. `plugins` is derived from `runtimeConfig.config.extensions`
+ * comes from the agent. `plugins` is derived from `runtimeConfig.config.plugins`
  * here, so callers cannot supply a second, divergent plugin list.
  */
 async function buildRuntimeConfig(
@@ -284,7 +278,7 @@ async function buildRuntimeConfig(
       ? sessionOverrides.config
       : agent.config;
   const resolvedConfig = normalizeAgentConfig(sourceConfig);
-  // ③ Derived: plugins come from the same `extensions` list we just handed the worker.
+  // ③ Derived: plugins come from the same `config.plugins` we just handed the worker.
   const plugins = await resolvePluginsFromConfig(resolvedConfig);
   return {
     // ① Row-aligned segment

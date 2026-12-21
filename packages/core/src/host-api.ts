@@ -3,14 +3,14 @@
  *
  * 为什么需要它：插件最终要访问内核（读会话、建自己的表、改 agent 配置、订阅生命周期），
  * 但它们不能 import 内核内部模块 —— 那样每次内核重构都会打断插件，且插件间可以互相
- * 穿透。把能力收敛成四个面之后，内核内部怎么改都不影响插件契约。
+ * 穿透。把能力收敛成八个面之后，内核内部怎么改都不影响插件契约。
  *
- * 为什么是四个（change: plugin-mechanism-v2 / D2）：
+ * 当前八个面：db / sessions / agents / lifecycle / bus / services / actions / attachments。
  * - 旧 `web` 面（`assetBasePath`）本质是"入口怎么托管资源"，属 HTTP 接入层，内核不该知道
- * - 旧 `events` 面只有一个 `maxPayloadBytes` 常量，是出口限流参数，不构成能力；
- *   插件侧的 `events.emit` 在入口/worker 侧实现
- * - 旧 `outbound` 面是"反向方法注册"，属**注册面**而非能力面，归装载器内部
- * - 新增 `agents`：插件要维护自己的配置块就得读写 agent
+ * - `events` 是出口而非能力面；插件侧的 `emit` 在入口/worker 侧实现
+ * - `outbound`（反向方法注册）属**注册面**而非能力面：server 侧是 `methods.handle`（actions.reverse 也投影到同表），
+ *   worker 侧是 `bridge.registerMethod`
+ * - `agents` / `actions` / `attachments` 分别服务插件配置块、统一动作投影与附件存取
  *
  * 只声明形状，实现在组合根完成（内核不替入口决定"暴露到什么程度"）。
  * `WorkerPool` 明确**不作为面暴露**：暴露 = 插件能决定杀进程/超卖并发；
@@ -46,7 +46,7 @@ export interface HostSessionSummary {
 export interface HostSessionsApi {
   /**
    * 调一个方法。`prompt` / `abort` 是内核方法（线上名 `__core__.prompt`，短名由 `call` 补全）；
-   * 带点的名字（`<pluginId>.<name>`）由插件自己注册。
+   * 带点的名字（`<key>.<name>`）由插件自己注册。
    *
    * `sessionId` **永远由调用方给**：宿主不提供"选会话"语义，会话映射归插件自己维护。
    * 注意：这条路径是**裸 worker 方法调用**，不过 prompt-resolver（斜杠命令 / 附件占位符）。
@@ -263,7 +263,7 @@ export interface HostAttachmentsApi {
 export interface HostActionsApi {
   /** 登记一组动作；任何一条不合法 → 整批不登记并返回错误。 */
   define(pluginId: string, key: string, actions: Record<string, PluginActionDefinition>): DefineResult;
-  /** 全名（`<pluginId>.<action>`）→ 记录。 */
+  /** 全名（`<key>.<action>`）→ 记录。 */
   resolve(name: string): ActionRecord | undefined;
   /** 全名 → 可达性（`own` / `public`），worker-pool 的归属校验用。 */
   reachOf(name: string): ActionReach | undefined;

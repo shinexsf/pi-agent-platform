@@ -27,7 +27,7 @@ export const PLATFORM_SLOT_NAMES = ['chat.rail.right'] as const;
 export const PLUGIN_SLOT_NAMES = PLATFORM_SLOT_NAMES;
 
 /**
- * **插件空间**槽位名的形态：`<pluginId>.<name…>`。
+ * **插件空间**槽位名的形态：`<key>.<name…>`。
  *
  * 语义由"某个插件当宿主"定义（例如 IM 页的 `im.channel.create`）。平台只校验形态，
  * **不校验**前缀插件是否存在、也不校验注册者是不是那个插件 —— 判据与 services 的

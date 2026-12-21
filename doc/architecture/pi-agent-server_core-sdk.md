@@ -100,28 +100,31 @@ initCoreConfig({
 
 插件最终要访问内核（建会话、读写自己的表、注册反向方法、发事件），但它们**不能 import 内核内部模块**——那样每次内核重构都会打断插件，且插件之间可以互相穿透。
 
-所以契约收敛成**六个**面（形状在内核，实现在组合根）：
+所以契约收敛成**八个**面（形状在内核，实现在组合根）：
 
 | 面 | 内容 |
 |---|---|
 | `db` | `migrate(name, ddl)`（幂等 + 记台账）· `query(sql, params?)`（读写都开放，走审计日志） |
-| `sessions` | `call(sessionId, method, args?)`（**唯一调用口**）· `get` · `list` · `status` · `hasRow` · `subscribe` · **`ensure`** · **`systemEvent`** |
+| `sessions` | `call(sessionId, method, args?)`（**唯一调用口**）· `get` · `list` · `status` · `hasRow` · `subscribe` · **`ensure`** · **`systemEvent`** + 管理/树/fork（`detail`/`find`/`update`/`restart`/`tree`/`navigate`/`fork`） |
 | `agents` | `list` · `get` · `update(id, patch)` |
-| `lifecycle` | `onSessionCreated` / `onSessionDisposed` |
-| `bus` | `declare(topic, { declaredBy })` · `publish` · `publishAndWait` · `subscribe` · `topics()` —— **进程内广播**（0..n）：topic 先声明，owner 双向管控，**handler 返回值运行时丢弃** |
-| `services` | `provide(name, fn)` · `call(name, payload)` · `list()` —— **进程内定向调用**（恰好 1 个提供者）：返回业务数据、错误外抛、无会话上下文 |
+| `lifecycle` | `onSessionCreated` / `onSessionDisposed` / `runtime()`（只读运行态快照） |
+| `bus` | `declare(topic, { declaredBy })` · `publish` · `publishAndWait` · `subscribe` · `topics()` —— **进程内广播**（0..n）：topic 先声明，owner 双向管控，**handler 返回值运行时丢弃**；topic 前缀是本插件 key |
+| `services` | `provide(name, fn)` · `call(name, payload)` · `list()` · `namespaces()` —— **进程内定向调用**（恰好 1 个提供者）：返回业务数据、错误外抛、无会话上下文；服务名前缀是本插件 key |
+| `actions` | `define({ '<action>': { params, handler, reverse?, scope?, service?, tool?, http? } })` —— 一份 handler 的四个投影（反向方法 / service / 工具描述符 / HTTP 路由） |
+| `attachments` | `upload({ sessionId, bytes, mimeType, filename? })` · `resolvePath(sessionId, name)` —— 附件存取，不给 store 句柄 |
 
-**为什么从六个收到四个、之后又加回两个**（`plugin-mechanism-v2` / `scheduler-plugin` / `plugin-interop-contract`）：
+**为什么演进成这八个面**（`plugin-mechanism-v2` / `scheduler-plugin` / `plugin-interop-contract` / `plugin-actions-contract`）：
 
 - `web`（`assetBasePath`）本质是"入口怎么托管资源"，属 HTTP 接入层，内核不该知道
-- `events` 只有一个 `maxPayloadBytes` 常量，是出口限流参数，不构成能力；插件侧的 `emit` 在 worker bridge 上
-- `outbound`（反向方法注册）是**注册面**而不是能力面 → 变成 `host.methods.handle`，由装载器 flush 到 `WorkerPool.registerService`
-- **`bus` 是后来加回的**（`scheduler-plugin`）：通知与定时任务都是插件，定时任务的 run 失败要进收件箱，但插件之间不能互相 import。`bus` 是那个匿名的交汇点 —— 发布方与订阅方**互不相识**。它不叫 `events`：`host.events` 已被"worker → server → SSE"的事件出口占用
-- **`services` 是「加回两个」里的第二个（现共六个）**（`plugin-interop-contract`）：`bus` 只能广播、只能回`{ delivered }`，而"问别的插件要数据"没有第一等机制 —— 唯一的候选是面 worker 的反向方法表，但它带 `sessionId`、按分层只服务自己的 facet。于是另开一面，**两张表彻底分开**（见下节「插件互操作的三个面」）
+- `events` 只是出口（worker → server → SSE）的限流/广播语义，不是能力面；插件主动推 UI 在 worker bridge 上
+- `outbound`（反向方法注册）是**注册面**而不是能力面 → server 侧变成 `host.methods.handle`（`actions.reverse` 也投影到同一张表），worker 侧是 `bridge.registerMethod`，由装载器 flush 到 `WorkerPool.registerService`
+- **`bus`**（`scheduler-plugin`）：通知与定时任务都是插件，定时任务的 run 失败要进收件箱，但插件之间不能互相 import。`bus` 是那个匿名的交汇点 —— 发布方与订阅方**互不相识**。它不叫 `events`：`host.events` 已被"worker → server → SSE"的事件出口占用
+- **`services`**（`plugin-interop-contract`）：`bus` 只能广播、只能回 `{ delivered }`，而"问别的插件要数据"没有第一等机制 —— 唯一的候选是面 worker 的反向方法表，但它带 `sessionId`、按分层只服务自己的 facet。于是另开一面，**两张表彻底分开**（见下节「插件互操作的三个面」）
+- **`actions` / `attachments`**：前者把一份 handler 的多个暴露面收进一个声明（见 [plugins-runtime](pi-agent-server_plugins-runtime.md) 的动作契约）；后者给插件上传附件与名字→绝对路径解析，但不暴露 `AttachmentStore` 句柄
 
 `WorkerPool` 明确**不作为面暴露**：暴露 = 插件能决定杀进程 / 超卖并发。需要"活跃会话"信息的地方用 `sessions.list/status`。
 
-插件侧看到的 `host` 比内核的面多出注册面（`ui` / `http` / `methods`）与事件出口 `events`（仅 worker 侧可发），见 [插件运行期 v2](pi-agent-server_plugins-runtime.md)。
+插件侧看到的 `host` 比内核的面多出注册面（`ui` / `http` / `methods`）与事件出口 `events`；`host` 另带 `dataDir` 可写目录。注意这些能力面只在 **server facet**（以及 server 进程执行的 `web/index.js register`）的 host 上完整提供；**worker facet 只有 `{ bridge, log }`、extension facet 只有 `(pi, { bridge })`**（需要 server 能力或写 dataDir 时走 `bridge.call` 反调 server facet），浏览器侧 `host.data` 只有 `subscribe` 下行（无 `data.emit`）。见 [插件运行期](pi-agent-server_plugins-runtime.md)。
 
 ### `sessions.ensure` —— 无人值守跑一轮的入口
 
@@ -170,7 +173,7 @@ systemEvent({ sessionId, kind, source?, name?, run?, instruction?, data?, stream
 | `services`（调用） | 任何插件 → 某个插件 | **恰好 1** | **业务数据** | 错误（`unknown service`） |
 | `methods`（反向 IPC） | 本会话 worker → 自己的 server facet | 1 | 业务数据 | `unknown method` |
 
-`methods` 那张表（`worker-pool.ts` 的 `reverseRegistry`）**不参与跨插件**：按分层，worker 只跟自己的 server facet 说话，`<id>.*` 里每一条天然全 private —— 所以它连"公开/私有"标记都不需要。
+`methods` 那张表（`worker-pool.ts` 的 `reverseRegistry`）**不参与跨插件**：按分层，worker 只跟自己的 server facet 说话，`<key>.*` 里每一条天然全 private —— 所以它连"公开/私有"标记都不需要（注：当前只有动作声明了 `scope` 的方法在这一层做 `source` 归属校验；`host.methods.handle` 直接注册的反向方法没有 reach 字段）。
 
 #### 广播（`host.bus`）的语义
 
@@ -183,7 +186,7 @@ systemEvent({ sessionId, kind, source?, name?, run?, instruction?, data?, stream
 - **pending 订阅**：订阅未声明的 topic 不报错，返回 `state:'pending'`，声明时自动接上（装载顺序 = 目录扫描顺序，init 时校验存在必 flaky）
 - **退订进插件账本**：disposer 由装载器按插件 id 记账，卸载归零（`disposePlugin` 一并清声明与提供者）
 
-**四个注册表分开，只共享 disposer 账本**：extensions store（菜单/页/路由/槽位/工具卡）· `topics` · `providers` · 反向 IPC。理由是空态含义不同 —— topic 可以"声明了但 0 订阅者"（契约在、实现不在），provider 没实现就没这行（错误），两者塞进一张表就得给每行加 `kind` 分支。
+**统一运行期注册中心 `PluginRuntimeRegistry` 收拢所有权**：内部派发表仍按语义分开（UI/routes、actions、topics、providers、反向 IPC，各自空态含义不同），但按 pluginId 一份记录统一查询、统一 `disposePlugin` / reload；卸载时一次清完 UI/routes/actions/services/bus 与 `plugin:<key>` 反向方法组，并保留 `rejected` / `registerError` / 静态信息 / 可选 `declared`（`describe()`）。
 
 #### 定向调用（`host.services`）的语义
 
@@ -194,7 +197,12 @@ systemEvent({ sessionId, kind, source?, name?, run?, instruction?, data?, stream
 
 为什么广播不排队而是丢弃：事件是 UI 增量、本身可丢（与"事件无回执"同语义）；为一个卡住的消费者排队，等于让整条流陪它一起卡。需要确认的操作走请求-响应通道（`prompt` / `abort` / `services.call`），不受影响。
 
-诊断面：`GET /api/runtime/interop` → `{ topics, services }`（谁声明、谁在听、末次发布）；`GET /api/plugins/<key>/extensions` 附该插件的切片。
+诊断面：`GET /api/runtime/interop` → `{ topics, services }`（谁声明、谁在听、末次发布）；`GET /api/plugins/<key>/extensions` 附该插件的统一贡献切片（含 actions / reverseMethods / static / declared）。
+
+### 约定与待定（插件层）
+
+- **约定**：worker/extension 只有 bridge；注册只发生在 `init()` / `register()`；跨 reload 状态放 `dataDir` / DB / `sessions` 且 handler 幂等；reload/disable 视为 server facet 重启；`describe()` 仅展示不参与装载；动作优先；scope 查询分离；无 `requires.plugins`。
+- **待定**：live worker 与 plugin reload 的窗口/状态一致性（generation / 自动重启 worker 等机制未定）；`describe()` 与运行期实际注册的偏差校验暂不做。详见 [插件运行期](pi-agent-server_plugins-runtime.md) 的「约定与待定」。
 
 ## 管理动作在插件里，内核只剩三个能力面
 

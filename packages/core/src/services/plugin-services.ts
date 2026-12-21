@@ -14,7 +14,7 @@
  * 且天然是私有的（worker 只跟自己插件的 server facet 说话）。这一面面向**其他插件**，
  * 无会话上下文。两者 MUST NOT 复用同一张表。
  *
- * 命名：MUST 是 `<pluginId>.<资源>.<动作>`，前缀 MUST 等于提供者 id。
+ * 命名：MUST 是 `<key>.<资源>.<动作>`，前缀 MUST 等于提供者 key（`piServer.key`）。
  * 不做：payload schema 校验（形状由 spec 固定，缺字段由 handler 自己抛错）、跨进程。
  */
 
@@ -57,7 +57,7 @@ export interface PluginServices {
   /**
    * 声明一个服务。名字前缀不符 → `not-owner`；同名已存在 → `duplicate`。
    *
-   * `namespace` 是可选发现标签：只校验形态（`<pluginId>.<...>`），**不校验该 pluginId 是否
+   * `namespace` 是可选发现标签：只校验形态（`<scope>.<...>`，如 `<key>.<接口名>`），**不校验该 scope 是否
    * 存在/声明过**，也不做所有权或抢注保护 —— 它是自由标签，不是身份。
    */
   provide(
@@ -88,7 +88,7 @@ function hasOwnerPrefix(key: string, name: string): boolean {
 }
 
 /**
- * namespace 只校验**形态**：`<某个 pluginId>.<至少一段>`。
+ * namespace 只校验**形态**：`<scope>.<至少一段>`（通常是 `<key>.<接口名>`）。
  *
  * 不校验那个 pluginId 是否存在/声明过 —— namespace 是"协议标签"（第三方可以自组织一份协议包
  * 定义它），平台不认领、不防抢注。`name` 的前缀才是簿记约束（卸载记账与排障）。
@@ -114,7 +114,7 @@ export function createPluginServices(): PluginServices {
       }
       const namespace = options?.namespace;
       if (namespace !== undefined && !isValidNamespace(namespace)) {
-        logger.error({ pluginId, name, namespace }, 'services.provide rejected: namespace 形态非法（MUST 形如 <pluginId>.<接口名>）');
+        logger.error({ pluginId, name, namespace }, 'services.provide rejected: namespace 形态非法（MUST 形如 <key>.<接口名>）');
         return { ok: false, reason: 'invalid-namespace' };
       }
       const existing = providers.get(name);

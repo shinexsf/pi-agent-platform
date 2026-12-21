@@ -1,6 +1,6 @@
-# 插件作者契约（v2）
+# 插件作者契约（v2 + 统一运行期注册中心）
 
-> change: `plugin-mechanism-v2`。这份文档是**写给插件作者**的：目录怎么放、代码怎么写、产物长什么样、怎么自查。
+> change: `plugin-mechanism-v2` 及后续统一注册中心改造。这份文档是**写给插件作者**的：目录怎么放、代码怎么写、产物长什么样、怎么自查。
 > 运行期的内部设计（装载器、账本、热加载）见 [插件运行期](pi-agent-server_plugins-runtime.md)。
 
 ## 0. 三十秒上手
@@ -48,9 +48,9 @@ my-plugin/
 ├── server/               ← ① 装载点：目录存在即声明
 │   └── index.js          export default { init(host), dispose?() }
 ├── worker/               ← ②
-│   └── index.js          同上
+│   └── index.js          export default { init({ bridge, log }), describe?() }
 ├── extension/            ← ③
-│   └── index.js          export default { init(pi, host) }
+│   └── index.js          export default { init(pi, { bridge }), describe?() }
 ├── web/                  ← ④ 浏览器产物（原生 ESM）
 │   ├── page.js           export function mount(el, host)
 │   └── panel.js
@@ -60,7 +60,7 @@ my-plugin/
 └── types/plugin-types/   ← `plugin check` 写入的 vendored 类型（不要手改、不要提交进 git）
 ```
 
-`package.json` 的 `piServer` 只有三项是平台认的：
+`package.json` 的 `piServer` 只有两项是平台认的：
 
 ```json
 {
@@ -69,8 +69,7 @@ my-plugin/
   "type": "module",
   "piServer": {
     "apiVersion": "1",
-    "key": "my-plugin",
-    "requires": { "plugins": { "some-pi-extension": "^1.0.0" } }
+    "key": "my-plugin"
   }
 }
 ```
@@ -79,7 +78,7 @@ my-plugin/
 |---|---|
 | `piServer.apiVersion` | 平台契约版本。**必须写在 `package.json`**（装载器要**不执行你的代码**就判掉不兼容的包） |
 | `piServer.key` | **内部 key**（必填，`^[a-z0-9][a-z0-9-]{0,63}$`）。HTTP 路由前缀 `/api/p/<key>/...`、内部方法前缀 `<key>.<action>`、namespace、默认工具名 `<key>__<action>` 都用它。自声明非全局唯一：同 key 冲突装载时先登记先占、后者判 `degraded` |
-| `piServer.requires.plugins` | 依赖的**pi 原生插件**（包名 → semver）。只做校验：未安装、或该 agent 没启用 → 你的插件不装载，平台**不会**替你勾选 |
+`piServer.requires.plugins` 已删除：平台不代管 pi 原生扩展依赖，插件与 pi 原生扩展由用户分别在 `config.plugins` / `config.extensions` 里启用。
 
 `piServer.facets` 这类声明式配置**已删除**：facet 由目录存在性表达，行为由代码默认导出表达。两者之外不设第三套真相。
 
@@ -136,19 +135,34 @@ export default {
 ### 2.2 `worker/index.js` —— 会话进程内（正向方法）
 
 ```js
+const declaredMethods = [{ name: 'scan', description: '扫描示例' }];
+
 export default {
-  init({ bridge }) {
-    // R5 正向方法：master 或浏览器可以通过 sessions.call(会话, '<id>.scan', args) 调到你
-    bridge.registerMethod?.('scan', async (params) => ({ scanned: params }));
-    bridge.emit('ready', { at: Date.now() });          // 上行事件（无回执，可丢）
-    bridge.call?.('notifications.post', [{...}]);      // 调反向方法（名字空间 = <key>.<name>）
+  init({ bridge, log }) {
+    // R5 正向方法：master 可以通过 sessions.call(会话, '<key>.scan', args) 调到你
+    bridge.registerMethod('scan', async (params) => ({ scanned: params }));
+    bridge.emit('ready', { at: Date.now() });          // 下行事件（无回执，可丢）
+    await bridge.call('notifications.post', [{...}]);  // 调反向方法（名字空间 = <key>.<name>）
+    log.info?.('worker facet ready');
   },
+  // 可选：静态声明（展示用，不替代 init 里的真实注册）；与 init 共用常量避免漂移
+  describe() { return { methods: declaredMethods }; },
 };
 ```
+
+> 浏览器触发 worker：**没有 `data.emit` 上行链路**。由插件的 server facet 提供 HTTP 路由（`host.http.route`），里面用 `host.sessions.call(sessionId, '<key>.scan', args)` 转发到 worker。
+
+> worker facet 的实际入参只有 `{ bridge, log }`：bridge 提供 `emit / log / registerMethod / call`。它**不拿** `sessions` / `db` / `bus` / `services` / `actions` / `attachments` / `dataDir` 等宿主能力面——那些只在 server facet（以及 server 进程执行的 `web/index.js register`）的 host 上提供；需要主进程状态请让 server facet 提供反向方法，worker 通过 `bridge.call` 调用。
 
 ### 2.3 `extension/index.js` —— 以 pi 扩展身份（工具 / 命令 / 钩子）
 
 ```js
+const declared = {
+  tools: [{ name: 'my_tool', description: '...' }],
+  commands: [{ name: 'my-cmd', description: '...' }],
+  hooks: ['session_start'],
+};
+
 export default {
   async init(pi, { bridge }) {
     pi.registerTool({
@@ -161,8 +175,12 @@ export default {
     pi.registerCommand?.('my-cmd', { handler: async () => 'ok' });
     pi.on?.('session_start', () => {});
   },
+  // 可选静态声明（纯元数据；真实工具/命令/钩子以 init 注册为准）
+  describe() { return declared; },
 };
 ```
+
+> extension facet 的第二个参数实际也只有 `{ bridge }`（不是完整 `host`）。它以隐藏 inline pi 扩展 `plugin:<id>` 的形式加载，豁免 agent `extensions` 白名单过滤；工具 / 命令 / 钩子随插件的 `config.plugins` 开关生效。
 
 ### 2.4 顶栏动作（R11）
 
@@ -180,7 +198,20 @@ host.ui.headerAction({
 - 面板里做站内跳转用 `host.ui.navigate('/some/path')`（SPA 路由，不整页刷新）
 - 想要"既能在顶栏快速看、又有正式页面"：R11 + `ui.page({ ..., nav: false })` 配对
 
-### 2.5 `web/*.js` —— 浏览器组件
+### 2.5 `web/index.js` + `web/*.js` —— UI 注册与浏览器组件
+
+`web/` facet 分两段执行：
+
+```js
+// web/index.js —— 由 server 进程执行（无 window/document），只注册 UI 元数据
+export function register(host) {
+  host.session.surfaces.register({
+    id: 'demo.rail', slot: 'chat.rail.right', entry: 'panel', title: '演示', order: 30,
+  });
+}
+```
+
+`register(host)` 在插件装载期（server 进程）执行，拿到与 server facet 同源的 host（可调 `ui` / `session` / `global` / 能力面；`http.route` 在此阶段会被拒绝）；它注册的是「浏览器要装什么」。浏览器随后按注册表动态 import `web/<component>.js` 并调用 `mount(el, host)`，即下面这段：
 
 ```js
 export function mount(el, host) {
@@ -188,8 +219,11 @@ export function mount(el, host) {
   title.textContent = `plugin ${host.pluginId}`;
   el.append(title);
 
-  const off = host.data.subscribe(({ name, data }) => { /* worker 上行事件 */ });
+  const off = host.data.subscribe(({ name, data }) => { /* worker 下行事件 */ });
   host.api.get('/stats').then((v) => console.log(v));
+  // 需要触发插件逻辑：调插件自己的 server HTTP（host.api.post(...)），
+  // 由 server facet 转发到 worker；浏览器侧没有 host.data.emit。
+  // host.api.post('/run', { ... });
 
   return () => { off(); el.replaceChildren(); };   // 必须返回清理函数
 }
@@ -237,29 +271,49 @@ for (const s of mine) {
 槽位名两空间（平台空间闭合 / 插件空间 `<key>.<name>`，`chat` 与 `__core__` 是保留前缀）见 `plugins-runtime.md`。
 
 
-## 3. 宿主能力面（`host`）
+## 3. 宿主能力面（按装载点）
 
-| 面 | 能用在哪 | 方法 |
+**不是所有 facet 都拿同一份 host。** 实际运行时的四种宿主对象：
+
+| 宿主 | 提供方 | 能用什么 |
 |---|---|---|
-| `sessions` | 全部 | `call(会话, 方法, 参数?)` · `get` · `list` · `status` · `hasRow` · `subscribe(会话, fn)` · **`ensure({ agentId, sessionId?, title? })`** · **`systemEvent({ sessionId, kind, instruction, data? })`** · 管理：`detail(id)` · `find(filter)` · `update(id, patch)` · `restart(id)` · **树与 fork：`tree(id)` · `navigate(id, entryId, { expectedLeafId? })` · `fork(id, { entryId?, position?, model?, thinkingLevel?, title? })`** |
-| `agents` | 全部 | `list` · `get` · `update(id, patch)` |
-| `db` | 全部 | `migrate(name, ddl)` · `query(sql, params?)`（读写都开放，走审计日志） |
-| `lifecycle` | 全部 | `onSessionCreated(fn)` · `onSessionDisposed(fn)` · `runtime()`（运行态快照：版本/uptime/端口/池统计，**纯数据不是句柄**） |
-| `actions` | 仅 server | `define({ '<action>': { params, handler, reverse?, scope?, service?, tool?, http? } })` —— **一份 handler，四个投影**（见 §3.0） |
-| `bus` | 全部 | `declare(topic, { declaredBy })` · `publish` · `publishAndWait` · `subscribe` · `topics()` —— **插件间广播**（0..n、无业务返回值）。topic 必须先声明，`declaredBy` 决定谁拥有契约 |
-| `services` | 全部 | `provide(name, fn)` · `call(name, payload)` · `list()` —— **插件间定向调用**（恰好 1 个提供者、返回业务数据、错误外抛、**无会话上下文**） |
-| `events` | **仅 worker** | `emit(name, data)` —— 发给**浏览器**（SSE）；server 侧调用会 warn |
-| `ui`（注册面） | 仅 server | `page`（`nav: false` 可只登记路由）· `slot` · `headerAction` · `toolCard` |
-| `ui`（浏览器侧） | 浏览器 | `navigate(path)` · `toast` · `sheet` |
-| `http` | 仅 server | `route({ method, path, handler })` |
-| `methods` | server / worker | `handle(name, fn)` |
+| **Server host** | `server/index.js init(host)` 与 `web/index.js register(host)`（都在 server 进程） | 8 个能力面 + `events` 告警占位 + `dataDir` + 注册面 `ui` / `http` / `methods`（`web register` 阶段 `http.route` 被拒） |
+| **Worker bridge host** | `worker/index.js init({ bridge, log })` | 只有 `{ bridge, log }`；bridge：`emit` / `log` / `registerMethod` / `call`；没有 db / bus / services / dataDir 等能力面；需要时让 server facet 提供反向方法，用 `bridge.call` 调 |
+| **Extension bridge** | `extension/index.js init(pi, { bridge })` | pi 原生 API（工具 / 命令 / 钩子）+ `{ bridge }`（同上四个方法）；同样没有能力面 / dataDir |
+| **Browser host** | `web/<component>.js mount(el, host)` | `pluginId` / `key` / `sessionId` / `data` / `api` / `ui` / `toolCard?` / `theme` / `log` |
+
+**Server / web register 的 host（8 个能力面 + 1 出口 + 1 目录）**
+
+| 面 | 方法 |
+|---|---|
+| `sessions` | `call` · `get` · `list` · `status` · `hasRow` · `subscribe` · **`ensure`** · **`systemEvent`** · 管理：`detail` · `find` · `update` · `restart` · **树与 fork：`tree` · `navigate` · `fork`** |
+| `agents` | `list` · `get` · `update(id, patch)` |
+| `db` | `migrate(name, ddl)` · `query(sql, params?)`（读写都开放，走审计日志） |
+| `lifecycle` | `onSessionCreated(fn)` · `onSessionDisposed(fn)` · `runtime()`（运行态快照，**纯数据不是句柄**） |
+| `bus` | `declare(topic, { declaredBy })` · `publish` · `publishAndWait` · `subscribe` · `topics()` —— 插件间广播（0..n、无业务返回值），前缀必须是本插件 key |
+| `services` | `provide(name, fn)` · `call(name, payload)` · `list()` · `namespaces()` —— 插件间定向调用（恰好 1 个提供者、返回业务数据、错误外抛、无会话上下文） |
+| `actions` | `define({ '<action>': { params, handler, reverse?, scope?, service?, tool?, http? } })` —— 一份 handler，四个投影（见 §3.0） |
+| `attachments` | `upload({sessionId, bytes, mimeType, filename?})` · `resolvePath(sessionId, name)` —— 附件存取，不给 store 句柄 |
+| `events`（出口） | `emit(name, data)` —— 仅 worker 侧可用；server 侧调用只记 warn |
+| `dataDir` | 插件私有可写目录绝对路径（`plugin-data/<id>`，已创建）；状态文件放这里，不要写 `dir` |
+| 注册面 `ui` / `http` / `methods` | `ui.page` / `slot` / `headerAction` / `toolCard`；`http.route`；`methods.handle`（反向方法）；旧写法 `global.*` / `session.*` 仍可用 |
+| `ui`（浏览器侧，仅 `PluginWebHost`） | `navigate(path)` · `toast` · `sheet`；浏览器 host 另有 `data.subscribe`（仅下行，无 emit）、`api.get/post/put/del/blob`、`theme.get/subscribe`、`log`、toolCard 专属 `call/subscribe/shell` |
+
+**Worker / extension bridge 的方法**
+
+| 方法 | 说明 |
+|---|---|
+| `bridge.registerMethod(name, fn)` | R5 正向方法，全名 `<key>.<name>`；handler 收到 `(params, { sessionId })` |
+| `bridge.call(method, args?)` | 调反向方法（master 侧动作 reverse / `host.methods`）；`source` 由 bridge 注入为插件 key，插件无法伪造 |
+| `bridge.emit(name, data)` | 下行插件事件 → SSE `event: plugin` → 浏览器 `host.data.subscribe`（无回执、可丢；仅 worker/extension 发） |
+| `bridge.log(level, message, extra?)` | 写进平台 worker 日志（带 pluginId / key） |
 
 - 每个注册 / 订阅都返回**退订函数**（平台卸载时也会统一撤，但你自己的资源要自己清）
 - `sessions.call` 是唯一调用口：`prompt` / `abort` 这类平台方法与插件正向方法形状相同；**`sessionId` 永远由你给**（平台不提供"选会话"）
 - `sessions.ensure` 是"取一个可用会话"（新建 / 懒恢复 / 目标无效抛错），`sessions.systemEvent` 是"把一条非用户消息交给会话"（信封由**内核**拼，你不要自己拼 `<system-event>`）
-- `sessions.tree` / `navigate` / `fork` 与 HTTP 路由**同一份实现**，所以失败语义也一致：`navigate` 在流式中抛错、`fork` 在"分叉点之前没有对话"时抛错。三者都跨 worker（leaf 只在 pi 内存里）与 DB（fork 建行 + 血缘 + 附件），**不要自己拼**
+- `sessions.tree` / `navigate` / `fork` 与 HTTP 路由**同一份实现**，失败语义一致：`navigate` 在流式中抛错、`fork` 在"分叉点之前没有对话"时抛错。三者都跨 worker（leaf 只在 pi 内存里）与 DB（fork 建行 + 血缘 + 附件），**不要自己拼**
 - 除 `db.migrate` 建表之外，别碰平台表
-- **工具与 skill 不需要"注册到某个 agent"**：插件对该会话生效，它们就自动注入；插件的 `server` / `web` facet 是全局的，不受 agent 开关影响
+- **工具与 skill 不需要"注册到某个 agent"**：插件对该会话生效，它们就自动注入；插件的 `server` / `web` facet 是全局的，不受 agent 开关影响；`worker` / `extension` facet、skills、动作 `tool` 面受 `AgentConfig.plugins` 控制
 
 ## 3.0 一份 handler，几个暴露面（`actions`）
 
@@ -302,6 +356,13 @@ host.actions.define({
 判据是**参数是否共享**：共享就聚合（模型少一次判断），不共享就拆成多个动作。
 
 **什么时候手写 `pi.registerTool`**：工具完全在 worker 内完成，不需要主进程状态 / 跨插件 / 会话外信息。
+
+**什么时候用 action、什么时候用 worker/extension facet**：
+
+- 优先 `actions.define({ tool })`：server 已知、需要工具 / 反向 / service / HTTP 多面复用、执行依赖主进程 DB / 其他插件 / 会话信息。
+- 放 worker/extension facet：纯 worker-local 逻辑、pi 原生工具/命令/钩子、多模态结果、插件自己的长生命周期资源。
+- 不适合 action 的场景：需要 GET / `:param` / `*` / SSE / 二进制等复杂 HTTP（用 `host.http.route`）、需要广播/事件/生命周期（用 `host.bus` / `host.lifecycle`）、按会话动态能力、纯内部函数。
+- worker/extension facet 只有 bridge：需要 server 能力或写 `dataDir` 时，由 server facet 注册反向方法 / action，worker 侧 `bridge.call('<key>.<method>', [...])`；跨 reload 状态放 `dataDir` / DB / `sessions`，handler 幂等。
 
 ## 3.0.1 要广播还是要调用（`bus` vs `services`）
 
@@ -356,7 +417,7 @@ const n = await host.services.call('notifications.unread', {});
 
 | 约束对象 | 该不该硬 | 现状 |
 |---|---|---|
-| 能力面（能拿到什么） | 硬：少、带类型、带版本 | 八个 `host` 面 + `dataDir` + vendored 类型 |
+| 能力面（能拿到什么） | 硬：少、带类型、带版本 | server / web register host 8 个面 + `dataDir`；worker / extension bridge；浏览器 `PluginWebHost`；vendored 类型 |
 | 生命周期（何时存在） | 硬：作者能依赖才能做产品 | 装载/卸载四步、`?v=` 破 ESM 缓存 |
 | 资源回收（干了什么） | **该硬，目前半自愿** | 注册面有 disposer 账本；`mount()` 里的 DOM / 样式 / 监听只能靠插件返回的清理函数 |
 | 构图形态（长什么样） | 软 | 槽位只给容器，画什么由插件决定 |
@@ -471,7 +532,7 @@ REST：
 | `GET /api/sessions/:id/extensions` | 该会话的槽位 / 工具卡 |
 | `GET /api/p/<key>/...` | 你自己的端点 |
 
-生效时机：**server facet 立即**（`plugin reload` 或 registry 变化）；**worker / pi 扩展等下次 spawn**；**浏览器刷新**。
+生效时机：**server facet 立即**（`plugin reload` 或 registry 变化）；**`web/index.js register` 的 UI 注册元数据也立即**（它在 server 进程执行）；**worker / pi 扩展 / skills / 动作 tool 描述符等下次 spawn**；**浏览器刷新**（`?v=rev` 自动破 ESM 缓存）。
 
 ## 6. 打包与分发
 
@@ -493,13 +554,36 @@ REST：
 | `services.call` 抛 `unknown service` | 名字是 `<提供方 key>.<名字>`；`provide` 写短名（宿主补前缀），`call` 必须写全名。提供方停用后立刻变 `unknown service`（这是验证撤销是否归零的最快办法） |
 | 页面白屏、导航有项 | web 产物 404：检查 `web/<component>.js` 是否真的存在（`plugin check` 会红） |
 | 详情页白屏，报 `undefined … 'params'` | **平台不给 `mount()` 传路由参数**：签名只有 `(el, host)`。页面注册成 `/x/:id` 后，id 要自己从 `location.pathname` 取最后一段（`new` 之类特殊值自己约定）。typecheck 拦不住（模块导出边界是 `any`） |
-| 顶层注册导致整个插件被拒 | `import()` 后平台断言"注册增量为 0"，注册只能发生在 `init()` 里 |
+| 顶层注册了东西 | 约定是顶层保持零副作用、注册只发生在 `init()` / `register()`（平台已不作 `registrationCount` 断言拦截，但 reload 会重复执行顶层，容易造成重复注册或脏状态） |
 | 暗色下输入框/按钮还是白底 | 用了不存在的 CSS 变量名（fallback 生效）。改用「3.1 主题」表里的变量，`plugin check` 会告警 |
 | 工具/skill 在该 agent 上不出现 | `agent.config.plugins` 里没有这个插件（逐 agent 开关）；`server`/`web` facet 不受它影响，所以页面还在、工具没了 |
+| worker facet 里拿 `host.db` / `host.bus` / `host.sessions` 是 undefined | worker facet 运行时入参只有 `{ bridge, log }`（extension facet 只有 `(pi, { bridge })`）；能力面只在 server facet / web register 的 host 上提供。需要主进程能力请让 server facet 提供反向方法，用 `bridge.call` 调 |
+| 插件详情页看不到 worker / extension 实际注册 | worker 侧注册信息平台采集不到（不做每 worker 上报）；需实际启动会话后在「会话信息 / 会话资源」面板查看。详情页的 `declared` 只是可选 `describe()` 静态声明 |
+| 浏览器调用 `host.data.emit()` 报错 / 无效 | 该 API 已删除（不再有上行链路）。改为调插件自己的 server HTTP（`host.api.post(...)`），由 server facet `host.sessions.call(sessionId, '<key>.<method>', args)` 转发到 worker |
+| 页面 slot/toolCard 只在会话里看不到 | 确认服务端 `/api/sessions/:id/extensions` 只返回 session scope（`chat.rail.right` + toolCards）；插件空间槽位走 `/api/extensions`（global） |
+| 页面注册成功但打开 404 | `ui.page` 注册时当前不校验 `web/<component>.js` 是否存在（`slot` / `headerAction` / `toolCard` 会校验）；先跑 `plugin check` 并确认组件文件在 `web/` 下 |
 | 声明了 `skills/` 但不生效 | 目录结构必须是 `skills/<name>/SKILL.md`，且 frontmatter 有 `name`/`description`；`plugin check` 会红 |
 | 只有 `skills/` 的插件被判 degraded | 老版本会（"没有 facet"）；现在 skill 也算可加载内容。若仍 degraded，看 `reason` 是不是"既没 facet 也没 skills"（skills 目录里必须有子目录）|
 | 动作写了 `tool` 但模型看不见 | 缺省 `exposure: 'deferred'`，要靠 `tool_search` 才能被搜到 —— 会话的 `builtinTools` 里没勾 `tool_search` 时平台会在 spawn 日志里 warn。想常驻就用 `exposure: 'direct'` |
 | 动作工具名冲突 | 平台不注册 + warn（不静默改名）。工具名缺省 `<key>__<action>`，两个插件（key 不同）不会撞，撞的多半是同一插件内手写了 `tool.name` |
+
+## 7.1 约定与待定（摘要）
+
+**约定**
+
+- **facet 宿主边界**：server / web register 拿完整 8 能力面 + `events` 出口 + `dataDir`；worker `init({ bridge, log })`；extension `init(pi, { bridge })`；浏览器 `PluginWebHost`。worker/extension 需要 server 能力或写 `dataDir` 一律走 `bridge.call` 反调 server facet。
+- **注册时机**：只在 `init()` / `register()` 注册，不做运行期动态注册；顶层零副作用（约定，不再有机械断言）。
+- **状态与 reload**：跨 reload 状态放 `dataDir` / DB / `sessions`；反向 handler 幂等、可重建；reload/disable 视为 server facet 重启；已运行 worker 保持旧快照，期间反向调用失败按可恢复错误处理。
+- **describe()**：可选、无参、无副作用、不依赖 pi/bridge、可 JSON 序列化；与 init 共用声明常量；只是展示元数据，不参与装载决策、不替代真实注册。
+- **动作优先**：多面复用逻辑优先 `actions.define({ tool })`；worker-local / pi 原生 / 复杂 HTTP / 广播 / 生命周期等按上文分流。
+- **查询 scope**：`/api/extensions` 只 global；`/api/sessions/:id/extensions` 只 session；插件详情 `/api/plugins/<key>/extensions` 看单插件完整贡献（worker/extension 实际注册需运行后看会话资源）。
+- **浏览器事件**：仅下行 `bridge.emit` → SSE → `host.data.subscribe`；无 `data.emit`。
+- **依赖**：平台不代管 pi 原生扩展依赖（无 `requires.plugins`）。
+
+**待定**
+
+- live worker 与 plugin reload 窗口/状态一致性（generation 路由、自动重启 worker、busy 会话延迟回收）—— 机制未定，先按约定。
+- `describe()` 声明与运行期实际注册的偏差校验 —— 暂不做。
 
 ## 8. 完整参考
 

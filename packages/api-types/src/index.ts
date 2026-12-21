@@ -38,6 +38,8 @@ import type {
   PluginStatus,
   SurfaceRegistration,
   ToolCardRegistration,
+  WorkerFacetDescribe,
+  ExtensionFacetDescribe,
 } from '@shinexsf/pi-plugin-types';
 export type { HeaderActionDefinition } from '@shinexsf/pi-plugin-types';
 
@@ -336,14 +338,12 @@ export interface PluginEntryDTO {
   facets: Partial<Record<PluginFacetName, boolean>>;
   /** 磁盘上声明了哪些 facet（只看目录存在）。 */
   declaredFacets: PluginFacetName[];
-  /** registry 里显式关闭的 facet（原样）。 */
+  /** 历史兼容字段（v1 facet 级开关已废弃），恒为空对象；页面不展示。 */
   switches: Partial<Record<PluginFacetName, boolean>>;
-  /** 平台实际会装载的 facet（不含 `server`：本期仅声明）。 */
+  /** 平台实际会装载的 facet。 */
   loadedFacets: PluginFacetName[];
   /** 各 facet 的入口探测结果（列表页用它区分"声明了但没编译"）。 */
   entries: Record<PluginFacetName, FacetEntryPointDTO>;
-  /** 依赖的 pi 插件（包名 → semver range）。 */
-  requires: Record<string, string>;
   /** 安装目录绝对路径。 */
   dir: string;
   /** 安装时间（ISO）。 */
@@ -359,25 +359,14 @@ export interface ListPluginsResponse {
   disabledByFlag: boolean;
   /** 插件根目录（页面上要显示"装到哪了"）。 */
   pluginsDir: string;
-  /** 各 facet 的装载支持情况（`server` 本期为 `declared-only`）。 */
+  /** 各 facet 的装载支持情况（当前四个 facet 均为 `loaded`）。 */
   facetSupport: Record<PluginFacetName, FacetSupport>;
-}
-
-/** 依赖的 pi 插件的安装状态。 */
-export interface PluginDependencyDTO {
-  name: string;
-  range: string;
-  /** `null` = 无法判定（例如 pi 的 settings.json 不可读）。 */
-  installed: boolean | null;
-  via?: 'settings' | 'node_modules';
-  version?: string;
 }
 
 export interface PluginDetailDTO {
   plugin: PluginEntryDTO;
   /** 四个 facet 的入口探测结果；不做该 facet 时为 `null`。 */
   entryPoints: Record<PluginFacetName, FacetEntryPointDTO>;
-  dependencies: PluginDependencyDTO[];
   /** `<dir>/package.json` */
   manifestPath: string;
   registryEntry: {
@@ -461,14 +450,62 @@ export interface GlobalExtensionsResponse {
   revs?: Record<string, string>;
 }
 
-/** `GET /api/plugins/:key/extensions`：单插件全集（含被拒项）。 */
+/** 动作工具描述符（静态信息展示用；handler 不在 DTO 里）。 */
+export interface PluginActionToolDescriptorDTO {
+  action: string;
+  params: Record<string, unknown>;
+  tool: {
+    name: string;
+    description: string;
+    exposure?: string;
+    namespace?: string | { name: string; instructions?: string };
+  };
+}
+
+/** 统一运行期注册中心的静态包信息。 */
+export interface PluginRuntimeStaticDTO {
+  facets: Partial<Record<PluginFacetName, boolean>>;
+  declaredFacets: PluginFacetName[];
+  loadedFacets: PluginFacetName[];
+  skillPaths: string[];
+  entryPoints: Partial<Record<PluginFacetName, FacetEntryPointDTO>>;
+  workerPath?: string;
+  extensionPath?: string;
+  actionDescriptors: PluginActionToolDescriptorDTO[];
+}
+
+/** worker / extension facet 的可选 describe() 静态声明（展示用，非实际运行期注册）。 */
+export interface PluginDeclaredDTO {
+  worker?: WorkerFacetDescribe;
+  extension?: ExtensionFacetDescribe;
+  errors?: Partial<Record<'worker' | 'extension', string>>;
+}
+
+/**
+ * `GET /api/plugins/:key/extensions`：统一运行期注册中心的单插件完整贡献。
+ *
+ * server 进程事实：extensions（UI/routes/rejected/registerError）、interop（topics/services）、
+ * actions、reverseMethods、static；worker/extension 只有可选静态声明 declared，
+ * 真实运行期注册采集不到，需实际启动会话后在会话资源面板查看。
+ */
 export interface PluginExtensionsResponse {
   pluginId: string;
+  key: string;
+  loaded: boolean;
   extensions: PluginExtensions;
   /** 该插件声明的 topic 与提供的 service（运行期，随装载变化）。 */
-  interop?: PluginInteropDTO;
+  interop: PluginInteropDTO;
   /** 该插件声明的动作（一份 handler 的多个暴露面）。 */
-  actions?: PluginActionDTO[];
+  actions: PluginActionDTO[];
+  /** 已 flush 到 master 反向分发表的方法全名（`<key>.<method>`）。 */
+  reverseMethods: string[];
+  /** 静态包信息（facets / skills / 入口路径 / 动作工具描述符）。 */
+  static: PluginRuntimeStaticDTO | null;
+  /** worker/extension 的 describe() 声明（可选、纯元数据；不含运行期实际注册）。 */
+  declared: PluginDeclaredDTO;
+  /** 与 extensions.rejected 同口径，顶层便于统一消费。 */
+  rejected: PluginExtensions['rejected'];
+  registerError?: string;
 }
 
 /** 一个插件的互操作声明（目录用）。 */
@@ -481,7 +518,7 @@ export interface PluginInteropDTO {
     pending: number;
     lastPublishAt: string | null;
   }>;
-  services: Array<{ name: string; owner: string }>;
+  services: Array<{ name: string; owner: string; namespace?: string }>;
 }
 
 /** `GET /api/runtime/interop`：全部 topic 与服务目录（诊断 / 排查"我发了没人收"）。 */
@@ -489,7 +526,7 @@ export interface PluginInteropResponse extends PluginInteropDTO {}
 
 /** 一条动作的暴露面（`GET /api/runtime/actions`）。 */
 export interface PluginActionDTO {
-  /** 全名 `<pluginId>.<action>`。 */
+  /** 全名 `<key>.<action>`（key = 插件 `piServer.key`）。 */
   name: string;
   owner: string;
   /** `own` = 只有自己插件的 worker 能调；`public` = 任何插件都能调。 */

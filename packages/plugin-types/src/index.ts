@@ -11,7 +11,7 @@
  *
  * 不变量（实现时不得破坏）：
  * 1. 浏览器侧数据只能经由 worker → server → SSE 单向上行；server 不提供推送 API
- * 2. `requires.plugins` 只做校验，不代替用户启用任何 pi 插件
+ * 2. 平台不代管 pi 原生扩展依赖：插件与 pi 原生扩展由用户分别在配置里启用
  * 3. 边界两侧只交换普通 JSON、回调与 DOM 节点（不交换响应式对象 / 组件 / VNode）
  */
 
@@ -59,7 +59,7 @@ export type PlatformSlotName = 'chat.rail.right';
  * 槽位名两空间：
  *
  * - 平台空间（`chat.rail.right`）：平台定义、平台渲染 chrome
- * - 插件空间（`<pluginId>.<name>`，如 `im.channel.create`）：**由某个插件当宿主**时定义的挂载点
+ * - 插件空间（`<key>.<name>`，如 `im.channel.create`）：**由某个插件当宿主**时定义的挂载点
  *
  * 插件空间只校验形态（前缀是合法 pluginId 形态），不校验前缀插件是否存在 ——
  * 与 `services` 的 namespace 同一套判据：靠约定，不靠闸门。
@@ -91,15 +91,9 @@ export interface PluginPackageManifest {
   apiVersion: string;
   /**
    * 插件**内部 key**（自声明；路由前缀 / 方法前缀 / namespace / 默认工具名前缀）。
-   * 例如 `admin`、`im`、`channel-qq`；格式 `^[a-z0-9][a-z0-9-]*$`。装载期裁决冲突（同 key 只有一个生效）。
+   * 例如 `admin`、`im`、`channel-qq`；格式 `^[a-z0-9][a-z0-9-]{0,63}$`。装载期裁决冲突（同 key 只有一个生效）。
    */
   key: string;
-  /**
-   * 依赖的 pi 原生插件（包名 → semver range）。
-   * 必须同时出现在 `peerDependencies` 中（代码要 import）。
-   * 语义是"校验"：未安装或未在该 agent 的 `extensions` 白名单启用 → 不加载，绝不代勾。
-   */
-  requires?: { plugins?: Record<string, string> };
   // web 槽位不再声明：界面贡献一律来自 web/index.js 的 `register(host)` 运行期注册。
 }
 
@@ -111,7 +105,6 @@ export interface PluginManifest {
   apiVersion: string;
   /** 插件内部 key（`piServer.key`）；非法/缺失时为空串，装载判 degraded。 */
   key: string;
-  requiresPlugins: Record<string, string>;
   /** 面向人的说明（`package.json` 顶层 `description`）；缺失即 undefined，不补默认值。 */
   description?: string;
   /** `package.json` 顶层 `author`（字符串或 `{ name }` 均可，归一为字符串）。 */
@@ -174,7 +167,7 @@ export interface SurfaceRegistration {
   /**
    * 作用域（内核记账用，插件不用填）：
    * - `session` 平台空间槽位（平台渲染 chrome，进会话扩展点）
-   * - `global`  插件空间槽位（`<pluginId>.<name>`，进全局扩展点，由宿主插件自己装载）
+   * - `global`  插件空间槽位（`<key>.<name>`，进全局扩展点，由宿主插件自己装载）
    */
   scope?: 'global' | 'session';
 }
@@ -244,19 +237,6 @@ export interface PluginRouteResponse {
   body?: string | Uint8Array;
 }
 
-/**
- * 插件 HTTP 端点的响应（结构化形态）。缺省为 200 + JSON 空对象。
- *
- * handler 也可以直接返回**标准 `Response`**：平台原样透传（不解析、不改头、不缓冲），
- * 用于流式响应（SSE）与自定义状态码 —— 此时状态码与 headers 由插件自己负责。
- */
-export interface PluginRouteResponse {
-  status?: number;
-  headers?: Record<string, string>;
-  /** 与 `body` 二选一；同时给出时 `body` 优先。 */
-  json?: unknown;
-  body?: string | Uint8Array;
-}
 
 export type PluginRouteHandler = (
   req: PluginRouteRequest,
@@ -348,14 +328,14 @@ export type PluginWebRegister = (host: PluginRegistrationHost) => void | Promise
  * worker facet / extension facet 的桥。
  *
  * 插件**不碰裸 IPC** —— 这个接口就是封装层，它做三件事：
- * 1. **拼前缀**：`registerMethod('emit', h)` 自动注册为 `<我的 id>.emit`
- * 2. **解前缀**：分发时刺掉前缀，handler 收到的就是自己注册的名字
+ * 1. **拼前缀**：`registerMethod('scan', h)` 自动注册为 `<我的 key>.scan`
+ * 2. **解前缀**：分发时去掉前缀，handler 收到的就是自己注册的名字
  * 3. **限制可调面**：`call` 只能命中反向表（master 侧宿主 API）；
  *    调正向方法名（`prompt` / `createSession`）会被 master 以 `unknown method` 拒掉
  *
  * 方向约定：
- * - `emit`           worker → 浏览器（SSE 的 `plugin_event`，无回执，可丢）
- * - `registerMethod` 浏览器/master → 本插件（`<id>.<name>`，有回执、有顺序）
+ * - `emit`           worker → 浏览器（SSE 的 `plugin_event`，无回执，可丢；仅下行）
+ * - `registerMethod` 浏览器/master → 本插件（`<key>.<name>`，有回执、有顺序）
  * - `call`           worker → master（`im.sendFile` 这类反向方法）
  * - `log`            插件日志进平台日志（自动带 pluginId）
  *
@@ -369,8 +349,8 @@ export interface PluginWorkerBridge {
   emit(name: string, data: unknown): void;
   log(level: 'debug' | 'info' | 'warn' | 'error', message: string, extra?: Record<string, unknown>): void;
   /**
-   * 注册一个本插件可被调用的方法。`name` 不带前缀（如 `'emit'`）——
-   * 完整名 `<pluginId>.<name>` 由封装层拼。
+   * 注册一个本插件可被调用的方法。`name` 不带前缀（如 `'scan'`）——
+   * 完整名 `<key>.<name>` 由封装层拼。
    *
    * 重名或名字不合法会被拒并记 error 日志，不会静默失败。
    */
@@ -387,10 +367,25 @@ export interface PluginWorkerBridge {
 
 /**
  * extension facet 入口的第二个参数。
- * 未启用 bridged 模式时为 `undefined`（此时拿不到 `emit`）。
+ * worker/extension facet **只拿 bridge**（没有 host 能力面 / dataDir）。
  */
 export interface ExtensionFacetContext {
   bridge: PluginWorkerBridge;
+}
+
+/**
+ * worker facet 入口拿到的宿主（只有 bridge + 进程 logger）。
+ * 需要 server 能力或写 dataDir：通过 `bridge.call('<key>.<method>', ...)` 反向调用。
+ */
+export interface PluginWorkerFacetHost {
+  readonly bridge: PluginWorkerBridge;
+  /** 进程 logger（pino 形状，可选使用）。 */
+  readonly log?: {
+    debug(...args: unknown[]): void;
+    info(...args: unknown[]): void;
+    warn(...args: unknown[]): void;
+    error(...args: unknown[]): void;
+  };
 }
 
 /**
@@ -631,7 +626,7 @@ export interface PluginMethodContext {
 /** 方法注册面：R3（server 侧反向方法）/ R5（worker 侧正向方法）同形。 */
 export interface PluginMethodsApi {
   /**
-   * `name` 不带前缀；完整名 `<pluginId>.<name>` 由宿主拼。重名直接拒。
+   * `name` 不带前缀；完整名 `<key>.<name>` 由宿主拼。重名直接拒。
    *
    * `params` 是调用方的**第一个参数**（约定：一个 params 对象，不玩多参），
    * `ctx.sessionId` 由分发侧填 —— 插件不需要自己维护"这次是哪个会话"。
@@ -645,9 +640,10 @@ export interface PluginMethodsApi {
 /**
  * 插件拿到的宿主对象 —— 插件访问平台的**唯一**通道。
  *
- * 八个能力面：`sessions` / `agents` / `db` / `lifecycle` / `events` / `bus` / `services` / `attachments`，
- * 外加一个**可写目录** `dataDir`。
- * 注册面按 facet 暴露：server 侧重 `ui` / `http` / `actions`+`db.migrate`，worker 侧重 `methods` + `events`。
+ * 能力面：`sessions` / `agents` / `db` / `lifecycle` / `bus` / `services` / `attachments`（加上 `PluginServerHost` 的 `actions` 共八面），
+ * 另有 `events` 出口与一个**可写目录** `dataDir`。
+ * 注册面按 facet 暴露：server 侧有 `ui` / `http` / `methods` / `actions`（本接口是 server host 形状）；
+ * worker / extension facet 运行时实际拿到的是 `{ bridge, log }` / `(pi, { bridge })`，不实现本接口的全部能力面。
  */
 export interface PluginHost {
   readonly id: string;
@@ -708,11 +704,11 @@ export interface PluginAttachmentsApi {
  * 与 `host.methods`（面 worker 的私有反向方法）互不相干：这里没有 `sessionId`。
  */
 export interface PluginServicesApi {
-  /** 声明服务。名字 MUST 是 `<插件 id>.<资源>.<动作>`；同名重复注册会被拒。
+  /** 声明服务。名字 MUST 是 `<插件 key>.<资源>.<动作>`；同名重复注册会被拒。
    *  `meta.pluginId` = 调用方插件 id（由宿主填，被调方无法伪造）。
    *
    *  `namespace` 是**可选的服务发现标签**（如 `im.channel`），语义完全由平台外的协议包约定：
-   *  - 前缀 MUST 是某个插件 id（namespace 必然有定义方），平台只校验形态
+   *  - 前缀 MUST 是某个插件 key（namespace 必然有定义方），平台只校验形态
    *  - 平台**不**校验该 id 是否声明过、**不**做所有权/抢注保护 —— 因为是自由标签，不是身份
    *  - 缺省 = 不参与按接口发现（仍可按名字定向调用）
    */
@@ -775,7 +771,7 @@ export interface PluginToolDefinition {
 
 /** 动作的 `tool` 暴露声明：工具元数据（名字可由平台派生）。 */
 export interface PluginActionToolExposure extends Omit<PluginToolDefinition, 'name' | 'parameters'> {
-  /** 覆盖派生出来的工具名；缺省 `<pluginId>__<action 点→下划线>`。 */
+  /** 覆盖派生出来的工具名；缺省 `<key>__<action 点→下划线>`。 */
   name?: string;
 }
 
@@ -798,11 +794,11 @@ export interface PluginActionContext {
  *
  * | 字段 | 谁会看到 | 缺省 |
  * |---|---|---|
- * | `reverse` | 自己插件的 worker（`<id>.<action>` 反向方法） | `true` |
+ * | `reverse` | 自己插件的 worker（`<key>.<action>` 反向方法） | `true` |
  * | `scope` | 只约束 `reverse` 的调用来源（`own` = 只有自己） | `'own'` |
  * | `service` | 别的插件的 server facet（`host.services`） | `false` |
  * | `tool` | 模型（pi 工具） | `null` |
- * | `http` | 外部客户端（`POST /api/p/<id>/<path>`） | `null` |
+ * | `http` | 外部客户端（`POST /api/p/<key>/<path>`） | `null` |
  *
  * 默认值的判据：**漏了会静默坏的面默认开，漏了会明确报错的面默认关**。
  * 约束：`tool` 存在 ⇒ `reverse !== false`（工具在 worker 跑，必须经反向方法）；
@@ -845,10 +841,6 @@ export interface PluginServerHost extends PluginHost {
   readonly actions: PluginActionsApi;
 }
 
-/** worker 装载点的宿主。 */
-export interface PluginWorkerHost extends PluginHost {
-  readonly methods: PluginMethodsApi;
-}
 
 /** R1 整页声明：菜单由路由推出。 */
 export interface PageDefinition {
@@ -877,7 +869,7 @@ export interface PageDefinition {
   nav?: boolean;
 }
 
-/** 挂载点声明：槽位名取平台空间已定义的名字，或插件空间的 `<pluginId>.<name>`。 */
+/** 挂载点声明：槽位名取平台空间已定义的名字，或插件空间的 `<key>.<name>`。 */
 export interface SlotDefinition {
   slot: PluginSlotName;
   /** 同槽位内唯一。 */
@@ -900,15 +892,40 @@ export interface PluginServerFacetDefinition {
   dispose?(): void | Promise<void>;
 }
 
+/**
+ * worker facet 可选 `describe()` 返回值（静态声明，展示用）。
+ * 不参与装载决策，真实正向方法以 worker 运行期注册为准。
+ */
+export interface WorkerFacetDescribe {
+  methods: Array<{ name: string; description?: string }>;
+}
+
+/**
+ * extension facet 可选 `describe()` 返回值（静态声明，展示用）。
+ * 不参与装载决策，真实工具/命令/钩子以运行期注册为准。
+ */
+export interface ExtensionFacetDescribe {
+  tools?: Array<{ name: string; description?: string; exposure?: PluginToolExposure }>;
+  commands?: Array<{ name: string; description?: string }>;
+  hooks?: string[];
+}
+
 /** ② worker 装载点：`worker/index.js` 的默认导出，每次 spawn 执行一次。 */
 export interface PluginWorkerFacetDefinition {
-  init(host: PluginWorkerHost): void | Promise<void>;
+  init(host: PluginWorkerFacetHost): void | Promise<void>;
+  /**
+   * 可选：无参、无副作用、不依赖 bridge，返回可 JSON 序列化的静态声明。
+   * 建议与 `init()` 共用同一份常量，避免声明与真实注册漂移。
+   */
+  describe?(): WorkerFacetDescribe | Promise<WorkerFacetDescribe>;
   dispose?(): void | Promise<void>;
 }
 
 /** ③ pi 原生扩展装载点：`extension/index.js` 的默认导出。 */
 export interface PluginExtensionFacetDefinition {
-  init(pi: PiExtensionApi, host: PluginWorkerHost): void | Promise<void>;
+  init(pi: PiExtensionApi, ctx: ExtensionFacetContext): void | Promise<void>;
+  /** 可选静态声明；规则同 worker facet 的 `describe()`。 */
+  describe?(): ExtensionFacetDescribe | Promise<ExtensionFacetDescribe>;
   dispose?(): void | Promise<void>;
 }
 

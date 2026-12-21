@@ -5,7 +5,7 @@
  * 一份 handler + `tool: {...}`，描述符随 spawn 下发（`WorkerPluginSpec.actions`），
  * worker 在这里统一注册成 pi 工具。
  *
- * `execute` 永远只有一条路径：`bridge.call('<id>.<action>', [params])` —— 反向方法回到同一个
+ * `execute` 永远只有一条路径：`bridge.call('<key>.<action>', [params], key)` —— 反向方法回到同一个
  * handler。于是"工具看到的"与"service / HTTP / 反向方法看到的"是同一份业务逻辑，
  * 不会出现"工具能用、别的面行为不同"。
  *
