@@ -14,6 +14,8 @@ const props = defineProps<{
   sessionId?: string
   /** 只挂某个插件（抽屉按插件打开时用）。 */
   pluginId?: string
+  /** 只挂某个 surface（同一插件多个 surface 时精确区分）。 */
+  surfaceId?: string
 }>()
 
 const el = ref<HTMLElement | null>(null)
@@ -27,6 +29,7 @@ async function refresh() {
   const unmount = await mountSlot(el.value, props.slot, {
     sessionId: props.sessionId,
     onlyPluginId: props.pluginId,
+    onlySurfaceId: props.surfaceId,
   })
   if (disposed) {
     unmount()
@@ -40,7 +43,7 @@ onMounted(() => {
 })
 
 watch(
-  () => [props.slot, props.sessionId, props.pluginId],
+  () => [props.slot, props.sessionId, props.pluginId, props.surfaceId],
   () => void refresh(),
 )
 

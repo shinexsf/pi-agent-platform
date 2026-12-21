@@ -137,7 +137,7 @@ export function init(host) {
   host.global.pages.register({ id: 'about', title: '演示页', entry: 'page' });   // → web/page.js
   // handler 收到 { method, path, query, body(原始文本), header(name) }，返回 { status?, headers?, json? | body? }
   host.global.routes.register({ method: 'GET', path: '/echo', handler: (req) => ({ json: { ok: true, query: req.query } }) });
-  host.session.surfaces.register({ id: 'hud', slot: 'chat.rail.right', title: 'HUD', icon: 'layers', entry: 'panel' });
+  host.session.surfaces.register({ id: 'hud', slot: 'chat.sidebar.right', title: 'HUD', icon: 'layers', entry: 'panel' });
   host.session.toolCards.register({ tool: 'sendFileToUser', mode: 'replace', entry: 'card' });
 }
 ```
@@ -150,7 +150,7 @@ export function init(host) {
 | 会话页槽位 | `session.surfaces` | 会话级 | `web/<entry>.js` 的 `mount` |
 | 工具卡片 | `session.toolCards` | 会话级 | `web/<entry>.js` 的 `mount` |
 
-- 内置槽位：`chat.rail.right`（轨道按钮 **+ 抽屉面板**，一个槽位 = 一个完整入口）
+- 内置槽位：`chat.sidebar.right`（平台渲染左侧 icon 列表 + 侧栏布局容器外框；一个 surface = 一个 rail 入口 + 一块容器，内部布局由插件决定）
 - 托管路径：`GET /plugins/<key>/web/<file>`、`GET /plugin-page/<key>/<page>`、`GET /api/p/<key>/*`，**同源**提供
 - scoped id（`@scope/name`）：0.0.3 起 HTTP 路由 / 内部方法 / namespace / 默认工具名前缀统一用插件自声明的 `piServer.key`（如 `im` / `admin`），URL 不再 percent-encode；key 冲突装载时先登记先占、后者 degraded
 - 挂载协议：`mount(el, host)` 返回 `dispose`；关闭顺序 **停推数据 → dispose() → 移除 el**
@@ -241,5 +241,5 @@ pi-server plugin remove <id> [--purge]  # 默认只反注册，--purge 才删目
 - 插件注册项的运行期增删（注册是启动期一次性；改 `register()` 需重启 server）
 - 全局菜单/页面的**会话级**变体（菜单恒为全局，带 `sessionId` 参数也无意义）
 - 插件间 API（`uses` 目前只做依赖校验，不注入对方句柄）
-- 插件 UI 注入到任意 View（只到会话页 `chat.rail.right`）与左侧轨道
+- 插件 UI 注入到任意 View（只到会话页 `chat.sidebar.right`）与左侧轨道
 - 插件端点无鉴权（与平台其它 REST 一致，单用户本地场景）

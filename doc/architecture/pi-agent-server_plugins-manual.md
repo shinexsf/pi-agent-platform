@@ -95,8 +95,8 @@ export default {
     // 只登记路由、不占导航项（入口在别处，例如顶栏面板里的「查看全部」）
     host.ui.page({ path: '/im/all', label: 'IM', icon: 'chat', component: 'all', nav: false });
 
-    // R9 局部挂载点（平台空间）：槽位名由平台定义（当前仅 chat.rail.right）
-    host.ui.slot({ slot: 'chat.rail.right', id: 'my-panel', title: '我的面板', component: 'panel' });
+    // R9 右侧 sidebar 布局容器（平台空间，当前仅 chat.sidebar.right）：平台渲染 rail 入口 + 容器外框
+    host.ui.slot({ slot: 'chat.sidebar.right', id: 'my-panel', title: '我的面板', component: 'panel' });
 
     // R9' 局部挂载点（插件空间）：你**自己当宿主**时定义的点位，别的插件往里注册
     //     命名式样 <宿主 key>.<区域>.<动作>；平台只校验形态，不要求你声明
@@ -206,10 +206,12 @@ host.ui.headerAction({
 // web/index.js —— 由 server 进程执行（无 window/document），只注册 UI 元数据
 export function register(host) {
   host.session.surfaces.register({
-    id: 'demo.rail', slot: 'chat.rail.right', entry: 'panel', title: '演示', order: 30,
+    id: 'demo.sidebar', slot: 'chat.sidebar.right', entry: 'panel', title: '演示', order: 30,
   });
 }
 ```
+
+`chat.sidebar.right` 是一个**布局容器**：平台渲染左侧 icon 列表与 sidebar 外框（桌面停靠挤压 / 移动端覆盖 + 左侧 icon 列表），面板内部要几个 tabs / 视图/多列由插件自己决定；旧槽位 `chat.rail.right` 已移除（不做兼容）。一个 surface 用 `(pluginId + surface.id)` 精确区分，同一插件可以注册多个入口。
 
 `register(host)` 在插件装载期（server 进程）执行，拿到与 server facet 同源的 host（可调 `ui` / `session` / `global` / 能力面；`http.route` 在此阶段会被拒绝）；它注册的是「浏览器要装什么」。浏览器随后按注册表动态 import `web/<component>.js` 并调用 `mount(el, host)`，即下面这段：
 
@@ -560,7 +562,7 @@ REST：
 | worker facet 里拿 `host.db` / `host.bus` / `host.sessions` 是 undefined | worker facet 运行时入参只有 `{ bridge, log }`（extension facet 只有 `(pi, { bridge })`）；能力面只在 server facet / web register 的 host 上提供。需要主进程能力请让 server facet 提供反向方法，用 `bridge.call` 调 |
 | 插件详情页看不到 worker / extension 实际注册 | worker 侧注册信息平台采集不到（不做每 worker 上报）；需实际启动会话后在「会话信息 / 会话资源」面板查看。详情页的 `declared` 只是可选 `describe()` 静态声明 |
 | 浏览器调用 `host.data.emit()` 报错 / 无效 | 该 API 已删除（不再有上行链路）。改为调插件自己的 server HTTP（`host.api.post(...)`），由 server facet `host.sessions.call(sessionId, '<key>.<method>', args)` 转发到 worker |
-| 页面 slot/toolCard 只在会话里看不到 | 确认服务端 `/api/sessions/:id/extensions` 只返回 session scope（`chat.rail.right` + toolCards）；插件空间槽位走 `/api/extensions`（global） |
+| 页面 slot/toolCard 只在会话里看不到 | 确认服务端 `/api/sessions/:id/extensions` 只返回 session scope（`chat.sidebar.right` + toolCards）；插件空间槽位走 `/api/extensions`（global） |
 | 页面注册成功但打开 404 | `ui.page` 注册时当前不校验 `web/<component>.js` 是否存在（`slot` / `headerAction` / `toolCard` 会校验）；先跑 `plugin check` 并确认组件文件在 `web/` 下 |
 | 声明了 `skills/` 但不生效 | 目录结构必须是 `skills/<name>/SKILL.md`，且 frontmatter 有 `name`/`description`；`plugin check` 会红 |
 | 只有 `skills/` 的插件被判 degraded | 老版本会（"没有 facet"）；现在 skill 也算可加载内容。若仍 degraded，看 `reason` 是不是"既没 facet 也没 skills"（skills 目录里必须有子目录）|

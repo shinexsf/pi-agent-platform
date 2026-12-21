@@ -127,7 +127,7 @@ flowchart TB
 
 ### 槽位名两空间，装载地址只由服务端生成
 
-- 槽位名 MUST 属于两空间之一：平台空间（闭合枚举 `chat.rail.right`）或插件空间（`<key>.<name>`，`key` = 插件 `piServer.key`，`chat` / `__core__` 为保留前缀）
+- 槽位名 MUST 属于两空间之一：平台空间（闭合枚举 `chat.sidebar.right`）或插件空间（`<key>.<name>`，`key` = 插件 `piServer.key`，`chat` / `__core__` 为保留前缀）
 - 插件空间 MUST 只校验形态：平台 MUST NOT 校验前缀插件是否存在、MUST NOT 要求宿主先声明
 - 插件空间槽位 MUST 进全局 `GET /api/extensions` 的 `surfaces`，每项 MUST 带服务端生成的 `url`
 - 消费方 MUST 用 `url` 装载，MUST NOT 自己拼 `/plugins/<key>/web/<file>.js`（否则规则存两份，平台改路径时坏在别人仓库里）
@@ -179,7 +179,7 @@ flowchart TB
   - 绝不代勾（不因为插件声明就自动加进 agent 的 `extensions`）
 - **facet 宿主边界**：8 个能力面 + `events` 出口 + `dataDir` 只在 server facet（及 server 进程执行的 `web/index.js register`）提供；worker `init({ bridge, log })`、extension `init(pi, { bridge })` 只有 bridge，需要 server 能力或写 dataDir 走 `bridge.call` 反调 server facet
 - **统一运行期注册中心**：server 侧 UI/routes/actions/services/bus/反向方法/static/declared/rejected/disposer 账本按 pluginId 归 `PluginRuntimeRegistry`；`disposePlugin` / rollback 一次清完并注销 `plugin:<key>` 反向方法；注册只发生在 `init()`/`register()`（不做运行期动态注册；`registrationCount()` 断言已作废）
-- **查询 scope 分离**：`/api/extensions` 只返回 global；`/api/sessions/:id/extensions` 只返回 session（`chat.rail.right` + toolCards，按 enabled 插件过滤）；`/api/plugins/<key>/extensions` 返回单插件完整贡献
+- **查询 scope 分离**：`/api/extensions` 只返回 global；`/api/sessions/:id/extensions` 只返回 session（`chat.sidebar.right` + toolCards，按 enabled 插件过滤）；`/api/plugins/<key>/extensions` 返回单插件完整贡献
 - **worker/extension 可选 `describe()`**：无参、无副作用、不依赖 pi/bridge、仅静态声明展示，不参与装载决策；worker 侧注册信息平台采集不到，需实际运行后看会话资源
 - **插件不拥有数据库表**：要持久化就按自己 id 前缀建，平台不提供插件 schema DSL
 - **不做全局 CSS**：样式与状态收在 `el` 与 `host` 里

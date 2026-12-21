@@ -114,7 +114,7 @@ export default {
     // dataDir：插件私有可写目录（装载时由入口创建）
     globalThis.__fixtureDataDir = host.dataDir;
     // R9 挂载点
-    host.ui.slot({ slot: 'chat.rail.right', id: 'fixture-panel', title: 'Fixture', component: 'panel' });
+    host.ui.slot({ slot: 'chat.sidebar.right', id: 'fixture-panel', title: 'Fixture', component: 'panel' });
     // 插件空间槽位（<pluginId>.<name>）：进全局聚合，由宿主插件自己装载
     host.ui.slot({ slot: 'fixture.host-point', id: 'host-point', title: '宿主点位', component: 'panel' });
     // R10 工具卡
@@ -200,10 +200,10 @@ export default {
     host.http.route({ method: 'GET', path: '/dup', handler: () => ({}) });          // 重名
     host.http.route({ method: 'GET', path: '/h*', handler: () => ({}) });           // * 不独占一段
     host.http.route({ method: 'GET', path: '/a/*/b', handler: () => ({}) });        // * 不是末段
-    host.ui.slot({ slot: 'chat.rail.left', id: 'x', component: 'x' });              // 平台保留命名空间下的伪造名
+    host.ui.slot({ slot: 'chat.sidebar.left', id: 'x', component: 'x' });              // 平台保留命名空间下的伪造名
     host.ui.slot({ slot: 'bare-name', id: 'x', component: 'x' });                   // 裸名（无 <pluginId>. 前缀）
     host.ui.slot({ slot: 'a.', id: 'x', component: 'x' });                          // 尾点（形态非法）
-    host.ui.slot({ slot: 'chat.rail.right', id: 'y', component: 'missing' });       // 入口不存在
+    host.ui.slot({ slot: 'chat.sidebar.right', id: 'y', component: 'missing' });       // 入口不存在
     host.ui.toolCard({ tool: 't', mode: 'regions', regions: { banner: 'card' } });  // 未知区域
     host.methods.handle('', () => ({}));                                            // 空方法名
   },
@@ -431,12 +431,12 @@ check(byId.get('fixture-describe-bad')?.status === 'active', 'describe() 失败�
   const sessionExt = listSessionExtensions(new Set(['fixture-full']));
   check(
     globalExt.surfaces.some((s) => s.pluginId === 'fixture-full' && s.def.slot === 'fixture.host-point') &&
-      !globalExt.surfaces.some((s) => s.def.slot === 'chat.rail.right'),
+      !globalExt.surfaces.some((s) => s.def.slot === 'chat.sidebar.right'),
     'global 查询只含 global scope surfaces',
     globalExt.surfaces.map((s) => s.def.slot),
   );
   check(
-    sessionExt.surfaces.length === 1 && sessionExt.surfaces[0]!.def.slot === 'chat.rail.right',
+    sessionExt.surfaces.length === 1 && sessionExt.surfaces[0]!.def.slot === 'chat.sidebar.right',
     'session 查询只含 session scope surfaces（不泄漏 global 插件空间）',
     sessionExt.surfaces.map((s) => s.def.slot),
   );
@@ -457,7 +457,7 @@ check(illegal.rejected.length === 9, `非法注册 9 条全部进 rejected（实
 check(reasons.some((r) => r.includes('重复注册')), '同 method+path 重名被拒');
 check(reasons.some((r) => r.includes('只能作为最后一段')), '* 非末段被拒');
 check(reasons.some((r) => r.includes('必须独占一段')), '* 不独占一段被拒');
-check(reasons.some((r) => r.includes('chat.rail.left')), '平台保留命名空间下的伪造槽位被拒');
+check(reasons.some((r) => r.includes('chat.sidebar.left')), '平台保留命名空间下的伪造槽位被拒');
 check(reasons.filter((r) => r.includes('invalid-slot-name')).length === 3, '保留命名空间 / 裸名 / 尾点都按非法槽位名拒绝');
 check(reasons.some((r) => r.includes('入口文件不存在')), '缺失 web 入口被拒');
 check(reasons.some((r) => r.includes('未知区域')), '未知工具卡区域被拒');

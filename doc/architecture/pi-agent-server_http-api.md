@@ -122,7 +122,7 @@ interface SessionContextDTO {
 | `/api/extensions` | GET | **全局**注册项聚合（**只 global scope**）：`{ pages[], headerActions[], surfaces[], menus[], disabledByFlag, revs }`。`pages` 已摊平导航字段（`pluginId` / `key` 与页面字段同级）；`headerActions` = `{ pluginId, key, ...def }`；`surfaces` 只含**插件空间**槽位（`scope: global`），每项带服务端生成的 `url`；`menus` 为兼容旧客户端保留；`revs` 是插件 id → `web/` 内容版本串 |
 | `/api/extensions/reload` | GET / POST | 重装插件运行期（`pi-server plugin reload`）；不重启 server |
 | `/api/sessions/:id/plugins` | GET | 会话级解析结果：`{ disabledByFlag, placeholder?, plugins: PluginEntryDTO[] }`（仅 `enabled` 插件）；占位会话（无行）返回全部 active 插件 |
-| `/api/sessions/:id/extensions` | GET | 会话级注册项（**只 session scope**）：`{ surfaces[], toolCards[], disabled, disabledByFlag, placeholder?, revs }`；`surfaces` 仅平台空间 `chat.rail.right`（不泄漏 global 插件空间），每项为摊平形状 `{ pluginId, key, ...def }`，只保留该会话 enabled 的插件；占位会话返回全部 active 插件的会话级注册项 |
+| `/api/sessions/:id/extensions` | GET | 会话级注册项（**只 session scope**）：`{ surfaces[], toolCards[], disabled, disabledByFlag, placeholder?, revs }`；`surfaces` 仅平台空间 `chat.sidebar.right`（不泄漏 global 插件空间），每项为摊平形状 `{ pluginId, key, ...def }`，只保留该会话 enabled 的插件；占位会话返回全部 active 插件的会话级注册项 |
 | ~~`/api/sessions/:id/plugins/emit`~~ | ~~POST~~ | **已删除**：浏览器 `host.data.emit` 上行链路移除；浏览器→worker 改用插件 HTTP `/api/p/<key>/*` → server facet `host.sessions.call(sessionId, '<key>.<method>')`，worker→浏览器只保留 SSE 下行 |
 | `/api/runtime/methods` | GET | IPC 方法总览：worker forward 表（核心 `__core__.*` + 插件 `<key>.*`）与 master reverse 表（含动作方法的 `reach`） |
 | `/api/runtime/actions` | GET | 动作目录：`{ actions: [{ name, owner, scope, reverse, service, hasTool, toolName, http, hasParams }] }`；`name` 为 `<key>.<action>` |
@@ -159,7 +159,7 @@ interface SessionContextDTO {
 
 // GET /api/sessions/:id/extensions（会话级，已按插件集过滤；每项为摊平形状）
 { "surfaces": [{ "pluginId": "@shinexsf/plugin-preview", "key": "preview",
-                 "slot": "chat.rail.right", "id": "preview.rail", "title": "预览",
+                 "slot": "chat.sidebar.right", "id": "preview.rail", "title": "预览",
                  "entry": "panel", "order": 30 }],
   "toolCards": [],
   "disabled": { "@shinexsf/plugin-admin": "该 agent 未启用此插件" },

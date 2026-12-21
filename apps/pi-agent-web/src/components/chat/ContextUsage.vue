@@ -2,10 +2,10 @@
 /**
  * ContextUsage — shows how much of the model's context window is used.
  *
- * Renders as a small ring + percentage inside the InputBox toolbar. Hovering
- * shows a custom tooltip with per-row details (used / limit / remaining /
- * percent) using comma-grouped integers — keeps precision so a developer can
- * see e.g. "12,543 / 200,000 (6.27%)" at a glance instead of "12.5k".
+ * Renders as a small ring + percentage toolbar item in the chat top bar. Hovering
+ * / focusing shows a custom tooltip below the trigger with per-row details
+ * (used / limit / remaining / percent) using comma-grouped integers — keeps
+ * precision so a developer can see e.g. "12,543 / 200,000 (6.27%)" at a glance.
  *
  * Data source: `sse.contextCache.contextUsage` (filled by loadContext, refreshed
  * on each `agent_end` SSE event — see useSSE.ts).
@@ -18,7 +18,7 @@
  *   - percent > 100 → clamped visually, tooltip shows the actual number with
  *     a warning color so the user knows they're past the window
  */
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useSSE } from '../../composables/useSSE'
 
 const props = defineProps<{ sessionId: string }>()
@@ -63,6 +63,7 @@ const ringColor = computed<string>(() => {
 // overlay opens instantly on hover and lets us format multi-line detail.
 
 const showTip = ref(false)
+const pinned = ref(false)
 let hideTimer: number | null = null
 
 function openTip() {
@@ -74,11 +75,33 @@ function openTip() {
 }
 
 function closeTip() {
+  if (pinned.value) return
   // small grace period so quick mouse-overs don't flicker the tooltip
   hideTimer = window.setTimeout(() => {
     showTip.value = false
     hideTimer = null
   }, 80)
+}
+
+function toggleTip() {
+  pinned.value = !pinned.value
+  if (pinned.value) openTip()
+  else showTip.value = false
+}
+
+function onDocumentPointer(e: MouseEvent) {
+  if (!pinned.value) return
+  const target = e.target as HTMLElement | null
+  if (target?.closest('.context-usage') || target?.closest('.context-tip')) return
+  pinned.value = false
+  showTip.value = false
+}
+
+function onDocumentKey(e: KeyboardEvent) {
+  if (e.key === 'Escape' && pinned.value) {
+    pinned.value = false
+    showTip.value = false
+  }
 }
 
 interface DetailRow {
@@ -141,40 +164,81 @@ function formatInt(n: number): string {
   return Math.round(n).toLocaleString('en-US')
 }
 
-// Position the tooltip above the trigger. Capture the rect on open via a
-// watcher — needed because Teleport renders into <body>, not relative to the
-// trigger, so we have to compute absolute coords at open-time.
-const tipAnchor = ref<{ left: number; top: number; width: number } | null>(null)
+// Position the tooltip BELOW the chat top bar, with a small arrow pointing at
+// the trigger. Teleport renders into <body>, so compute fixed coordinates and
+// the arrow offset after the tooltip is laid out.
+const triggerEl = ref<HTMLElement | null>(null)
+const tipEl = ref<HTMLElement | null>(null)
+const tipAnchor = ref<{ left: number; top: number; width: number; height: number } | null>(null)
+const arrowLeft = ref(0)
 
 const tipStyle = computed(() => {
   const r = tipAnchor.value
   if (!r) return { left: '0px', top: '0px' }
   return {
-    left: `${r.left + r.width / 2}px`,
-    top: `${r.top - 6}px`,
+    left: `${r.left}px`,
+    top: `${r.top}px`,
   }
 })
 
 watch(showTip, async (open) => {
   if (!open) return
-  // One rAF so the trigger element is laid out before we read its rect.
-  await new Promise(requestAnimationFrame)
-  const trigger = document.querySelector('.context-usage')
+  await nextTick()
+  const trigger = triggerEl.value
   if (!trigger) return
   const rect = trigger.getBoundingClientRect()
-  tipAnchor.value = { left: rect.left, top: rect.top, width: rect.width }
+  const header = document.querySelector('.chat-header')?.getBoundingClientRect()
+  const half = 110
+  const triggerCenter = rect.left + rect.width / 2
+  const center = Math.min(Math.max(triggerCenter, half), window.innerWidth - half)
+  tipAnchor.value = {
+    left: center,
+    // Stay below the top bar so the card never covers it; arrow points back at trigger.
+    top: (header ? header.bottom : rect.bottom) + 8,
+    width: rect.width,
+    height: rect.height,
+  }
+  await nextTick()
+  const tipRect = tipEl.value?.getBoundingClientRect()
+  if (tipRect) {
+    // Clamp horizontally within viewport using actual tooltip width, then re-measure
+    // for the arrow offset relative to the tooltip's final left edge.
+    const clampedLeft = Math.min(
+      Math.max(triggerCenter - tipRect.width / 2, 8),
+      Math.max(8, window.innerWidth - tipRect.width - 8),
+    )
+    tipAnchor.value = { ...tipAnchor.value, left: clampedLeft }
+    await nextTick()
+    const finalRect = tipEl.value?.getBoundingClientRect()
+    if (finalRect) {
+      arrowLeft.value = Math.min(Math.max(triggerCenter - finalRect.left, 14), Math.max(14, finalRect.width - 14))
+    }
+  }
+})
+
+onMounted(() => {
+  document.addEventListener('mousedown', onDocumentPointer)
+  document.addEventListener('keydown', onDocumentKey)
 })
 
 onBeforeUnmount(() => {
   if (hideTimer !== null) clearTimeout(hideTimer)
+  document.removeEventListener('mousedown', onDocumentPointer)
+  document.removeEventListener('keydown', onDocumentKey)
 })
 </script>
 
 <template>
   <span
+    ref="triggerEl"
     class="context-usage"
+    role="button"
+    tabindex="0"
+    aria-label="Context window usage"
     @mouseenter="openTip"
     @mouseleave="closeTip"
+    @click.stop="toggleTip"
+    @keydown.enter.space.prevent="toggleTip"
   >
     <svg
       class="context-ring"
@@ -208,12 +272,13 @@ onBeforeUnmount(() => {
     </svg>
     <span class="context-pct" :style="{ color: ringColor }">{{ percentDisplay }}%</span>
 
-    <!-- Teleport to body so the tooltip escapes the InputBox's overflow:hidden
-         wrapper. Positioned via fixed + transform in tipStyle. -->
+    <!-- Teleport to body so the tooltip escapes the top-bar/menu container.
+         Positioned below the trigger via fixed + transform in tipStyle. -->
     <Teleport v-if="showTip && tooltipRows" to="body">
       <div
+        ref="tipEl"
         class="context-tip"
-        :style="tipStyle"
+        :style="{ ...tipStyle, '--arrow-left': `${arrowLeft}px` }"
         role="tooltip"
       >
         <div class="context-tip-title">{{ tooltipRows.title }}</div>
@@ -266,10 +331,9 @@ onBeforeUnmount(() => {
 
 .context-tip {
   position: fixed;
-  transform: translate(-50%, -100%);
   background: var(--surface-raised);
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-radius: 6px;
   padding: 8px 10px;
   font-size: 11px;
   color: var(--text);
@@ -277,6 +341,18 @@ onBeforeUnmount(() => {
   z-index: 1000;
   min-width: 160px;
   pointer-events: none;
+}
+.context-tip::before {
+  content: '';
+  position: absolute;
+  top: -6px;
+  left: var(--arrow-left, 50%);
+  width: 10px;
+  height: 10px;
+  background: var(--surface-raised);
+  border-left: 1px solid var(--border);
+  border-top: 1px solid var(--border);
+  transform: translateX(-50%) rotate(45deg);
 }
 
 .context-tip-title {

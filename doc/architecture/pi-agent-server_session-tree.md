@@ -148,11 +148,11 @@ MUST NOT 出现。实现：一次线性扫描建 `id → { parentId, line }` 索
     以后开给插件时模板不用动
 - 不做任意节点跳转 —— 树上的"从任意点继续"是插件的自由，平台只承诺 rewind 这一种语义
 
-**插件（`plugins/session-tree`，本机桶，待转正）**：`chat.rail.right` 槽位 + 自己的 HTTP 面
+**插件（`plugins/session-tree`，本机桶，待转正）**：`chat.sidebar.right` 槽位 + 自己的 HTTP 面
 （`GET /tree`、`POST /rewind`、`POST /fork`），全部转调宿主能力面，不复制逻辑。
 面板是**原生 ESM + DOM**（插件 web facet 没有框架），算法与平台原先那版一致：
 
-- 右侧 rail「分支」抽屉 = **git graph + 懒展开**（`plugins/session-tree/web/panel.js`）
+- 右侧 sidebar「分支」面板 = **git graph + 懒展开**（`plugins/session-tree/web/panel.js`）
 - **两个轴是分开的**：**轨道（第几列）按当前 leaf**，**颜色/编号按首父语义（谁先建）**
   - 轨道：root → leaf 永远是 lane 0（"你所在的这一列"第一眼就看到），其余按 DFS 分列
   - 身份：每条线最先生的孩子**沿用父线的编号**，后来生的各自成新线；新线编号 = 它

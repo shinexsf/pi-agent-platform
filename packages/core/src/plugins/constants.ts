@@ -18,10 +18,11 @@ export const PLUGIN_FACET_NAMES = ['server', 'worker', 'extension', 'web'] as co
 /**
  * **平台空间**的槽位名：平台自己渲染 chrome 的挂载点。
  *
- * 一个槽位 = 一个完整界面入口：`chat.rail.right` 是会话页右侧 icon 轨道上的
- * 按钮及其抽屉面板。平台空间是**闭合枚举** —— 加一个要改平台 UI 并发版。
+ * 一个槽位 = 一个完整布局容器入口：`chat.sidebar.right` 是会话页右侧 sidebar
+ * 容器（平台渲染左侧 icon 列表 + 容器外框，插件只挂内容）。平台空间是**闭合枚举**
+ * —— 加一个要改平台 UI 并发版。
  */
-export const PLATFORM_SLOT_NAMES = ['chat.rail.right'] as const;
+export const PLATFORM_SLOT_NAMES = ['chat.sidebar.right'] as const;
 
 /** 兼容旧名（会话级 surfaces 仍按这个清单过滤）。 */
 export const PLUGIN_SLOT_NAMES = PLATFORM_SLOT_NAMES;
@@ -38,7 +39,7 @@ const PLUGIN_SLOT_NAME_RE = /^[a-z0-9][a-z0-9-]*\.[a-z0-9][a-z0-9.-]*$/;
 /**
  * 平台 chrome 的保留命名空间：这些前缀下的槽位只能由平台自己定义。
  *
- * 不加这条的话插件空间会变成后门 —— 注册 `chat.rail.left` 就能冒充平台挂载点。
+ * 不加这条的话插件空间会变成后门 —— 注册 `chat.sidebar.left` 就能冒充平台挂载点。
  * 名单很短（只有真正由平台渲染 chrome 的命名空间），不等于"平台定义所有槽位"。
  */
 export const RESERVED_SLOT_NAMESPACES = ['chat', '__core__'] as const;

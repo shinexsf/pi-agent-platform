@@ -77,11 +77,12 @@ const panelStyle = ref<Record<string, string>>({})
 function repositionPanel() {
   if (!triggerEl.value) return
   const rect = triggerEl.value.getBoundingClientRect()
+  const panelWidth = panelEl.value?.offsetWidth || 120
+  const left = Math.max(8, Math.min(rect.left, window.innerWidth - panelWidth - 8))
   panelStyle.value = {
     position: 'fixed',
-    left: `${rect.left}px`,
-    top: `${rect.top - 4}px`,
-    transform: 'translateY(-100%)',
+    left: `${left}px`,
+    top: `${rect.bottom + 4}px`,
     zIndex: '9999',
   }
 }
@@ -221,7 +222,9 @@ onUnmounted(() => {
 <style>
 /* Panel rendered via Teleport — not scoped, lives in <body>. */
 .thinking-panel {
+  width: max-content;
   min-width: 120px;
+  max-width: calc(100vw - 16px);
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 6px;

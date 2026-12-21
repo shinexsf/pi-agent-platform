@@ -128,14 +128,14 @@ worker / extension facet 的默认导出可提供无参、无副作用的 `descr
 `ui.page` 还带一个 `nav?: boolean`（默认 `true`）：`nav: false` = **只登记路由、不占导航项**，用于"入口在别处但需要一个正式页面"——例如顶栏铃铛的面板里放「查看全部」跳到 `/notifications`，这样既不用在导航里再造一个同名入口，也有正式页可分享/刷新。
 
 - 槽位名**分两空间**：
-  - **平台空间**（闭合枚举，只有 `chat.rail.right`）：平台自己渲染 chrome，加一个要改平台 UI 并发版
+  - **平台空间**（闭合枚举，只有 `chat.sidebar.right`）：平台自己渲染左侧 icon 列表与 sidebar 容器外框，加一个要改平台 UI 并发版
   - **插件空间**（`<key>.<name>`，如 `im.channel.create`，`key` = 宿主插件 `piServer.key`）：**由某个插件当宿主**时定义的挂载点，提供方注册。平台只校验形态（前缀是合法 key 形态、且不落在保留命名空间 `chat` / `__core__`），**不校验**前缀插件是否存在
-  - 保留命名空间是必要的：不加的话注册 `chat.rail.left` 就能冒充平台挂载点
+  - 保留命名空间是必要的：不加的话注册 `chat.sidebar.left` 就能冒充平台挂载点
 - **宿主插件自己装载**：插件空间槽位（作用域 `global`）进 `GET /api/extensions` 的 `surfaces`，每项带**服务端生成的 `url`**（`/plugins/<key>/web/<component>.js?v=<rev>`）。消费方直接 `import(url)`，平台不渲染、也不许消费方自己拼路径
 - 装载失败必须隔离：一个提供方崩了不能把宿主页打白（宿主 `try/catch` + 区块内错误），卸载时 MUST 调 `mount` 返回的清理函数
 - 与内置路由冲突时插件页**不抢**：退回到 `/plugin-page/<key>/<pageId>` 兜底路径
 - 作用域分两层：**全局** = R1–R4（server facet 的页面/菜单、HTTP、反向方法、表迁移）与 R11 顶栏动作；**会话级**（按 `AgentConfig.plugins` 过滤）= R5–R8（worker/extension facet）、R9 槽位、R10 工具卡、插件 skills，以及动作的 `tool` 面（工具描述符随 spawn 下发）。动作的 reverse / service / http 与 bus / services 属于 server 进程全局资源
-- **查询按 scope 严格分离**：`GET /api/extensions` 只返回 global（pages / menus / headerActions / 插件空间 `scope: global` surfaces）；`GET /api/sessions/:id/extensions` 只返回 session（平台空间 `chat.rail.right` + toolCards，按会话 enabled 插件过滤）；`GET /api/plugins/<key>/extensions` 返回单插件完整贡献
+- **查询按 scope 严格分离**：`GET /api/extensions` 只返回 global（pages / menus / headerActions / 插件空间 `scope: global` surfaces）；`GET /api/sessions/:id/extensions` 只返回 session（平台空间 `chat.sidebar.right` + toolCards，按会话 enabled 插件过滤）；`GET /api/plugins/<key>/extensions` 返回单插件完整贡献
 
 ### 路由是段级模式，不是 glob
 
@@ -363,7 +363,7 @@ pi-server plugin reload     # POST /api/extensions/reload
 | `GET /api/plugins/:key` | 单插件详情（入口探测 / 关联台账条目；无 `dependencies`；`:key` = `piServer.key`） |
 | `GET /api/plugins/:key/extensions` | 统一运行期注册中心的单插件完整贡献：`{ pluginId, key, loaded, extensions（含 rejected/registerError）, interop（topics/services）, actions, reverseMethods, static（facets/skills/入口/action 描述符）, declared（worker/extension describe + errors） }`；未装载返回空集合（不 404）。worker/extension 真实运行期清单采集不到，详情页明确提示需实际运行后看会话资源 |
 | `GET /api/extensions` | 全局（**只 global scope**）：`pages`（**已摊平菜单字段**）+ 兼容用的 `menus` + **`headerActions`**（R11 顶栏动作）+ **`surfaces`**（插件空间槽位 `scope: global`，每项带 `url`）+ **`revs`**（每个插件 `web/` 的 mtime 版本串） |
-| `GET /api/sessions/:id/extensions` | 会话级（**只 session scope**）：`surfaces`（平台空间 `chat.rail.right`，不泄漏 global 插件空间）/ `toolCards`，按该会话 `enabled` 插件过滤；占位会话返回全部 active 插件的会话级注册项 |
+| `GET /api/sessions/:id/extensions` | 会话级（**只 session scope**）：`surfaces`（平台空间 `chat.sidebar.right`，不泄漏 global 插件空间）/ `toolCards`，按该会话 `enabled` 插件过滤；占位会话返回全部 active 插件的会话级注册项 |
 | ~~`POST /api/sessions/:id/plugins/emit`~~ | **已删除**：浏览器无 `data.emit` 上行链路；浏览器→worker 走插件 HTTP（`/api/p/<key>/*`）→ server facet `host.sessions.call(sessionId, '<key>.<method>')`，worker→浏览器只保留 SSE 下行 |
 | `POST /api/extensions/reload` | 重装插件运行期（`plugin reload`）；**dev 实例要打自己的端口**，CLI 的 `plugin reload` 默认找打包实例 |
 | **`GET /api/runtime/interop`** | **插件互操作全表**：`topics[]`（topic / owner / declaredBy / 订阅数 / pending 数 / 末次发布）+ `services[]`（name / owner） |

@@ -8,7 +8,8 @@
  *   - Right-aligned chevron-up SVG icon (clickable affordance)
  *   - Not bold by default
  *   - Popup rendered via <Teleport to="body"> so it's not clipped by the
- *     input-wrapper's overflow:hidden (D3 fix: popup overflow).
+ *     header/toolbar overflow. Used in the chat top bar, so it opens below
+ *     the trigger and clamps to the viewport horizontally.
  */
 import { ref, computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
 import type { ModelInfo } from '../../composables/useSSE'
@@ -63,12 +64,13 @@ const display = computed(() => {
 function repositionPanel() {
   if (!triggerEl.value) return
   const rect = triggerEl.value.getBoundingClientRect()
-  // Place above the trigger, left-aligned with it
+  const panelWidth = panelEl.value?.offsetWidth || 220
+  const left = Math.max(8, Math.min(rect.left, window.innerWidth - panelWidth - 8))
+  // Opens below the trigger (top-bar selector); clamp inside viewport.
   panelStyle.value = {
     position: 'fixed',
-    left: `${rect.left}px`,
-    top: `${rect.top - 4}px`,
-    transform: 'translateY(-100%)',
+    left: `${left}px`,
+    top: `${rect.bottom + 4}px`,
     zIndex: '9999',
   }
 }
@@ -227,7 +229,9 @@ onUnmounted(() => {
 <style>
 /* Panel rendered via Teleport — not scoped, lives in <body>. */
 .model-panel {
+  width: max-content;
   min-width: 220px;
+  max-width: min(340px, calc(100vw - 16px));
   max-height: 280px;
   overflow-y: auto;
   background: var(--surface);

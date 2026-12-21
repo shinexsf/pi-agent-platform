@@ -24,34 +24,6 @@ export interface PluginWebModule {
   mount(container: HTMLElement, host: PluginWebHost): void | (() => void)
 }
 
-/** 用户关闭插件的本地开关；按 pluginId 存。 */
-const DISABLED_KEY = 'pi.plugins.disabled'
-
-function readDisabled(): Set<string> {
-  try {
-    const raw = localStorage.getItem(DISABLED_KEY)
-    const list = raw ? (JSON.parse(raw) as unknown) : []
-    return new Set(Array.isArray(list) ? list.filter((v): v is string => typeof v === 'string') : [])
-  } catch {
-    return new Set()
-  }
-}
-
-export function isPluginDisabled(pluginId: string): boolean {
-  return readDisabled().has(pluginId)
-}
-
-export function setPluginDisabled(pluginId: string, disabled: boolean): void {
-  const set = readDisabled()
-  if (disabled) set.add(pluginId)
-  else set.delete(pluginId)
-  try {
-    localStorage.setItem(DISABLED_KEY, JSON.stringify([...set]))
-  } catch {
-    /* 隐私模式下写不进去，忽略 */
-  }
-}
-
 // ---------- 注册表拉取 ----------
 
 const EMPTY_GLOBAL: GlobalExtensionsResponse = {
@@ -318,17 +290,16 @@ const mountError = (el: HTMLElement, pluginId: string, err: unknown): void => {
 export async function mountSlot(
   container: HTMLElement,
   slot: SurfaceRegistration['slot'],
-  options: { sessionId?: string; onlyPluginId?: string } = {},
+  options: { sessionId?: string; onlyPluginId?: string; onlySurfaceId?: string } = {},
 ): Promise<() => void> {
   const body = await loadSessionExtensions(options.sessionId)
-  const disabled = readDisabled()
   const mounted: Array<() => void> = []
   if (body.disabledByFlag) return () => {}
 
   for (const surface of body.surfaces) {
     if (surface.slot !== slot) continue
-    if (disabled.has(surface.pluginId)) continue
     if (options.onlyPluginId && surface.pluginId !== options.onlyPluginId) continue
+    if (options.onlySurfaceId && surface.id !== options.onlySurfaceId) continue
     const el = createHostElement(surface.pluginId, 'surface', slot)
     el.dataset.surfaceId = surface.id
     container.appendChild(el)
@@ -354,17 +325,21 @@ export async function mountSlot(
   }
 }
 
-/** 右侧轨道（`chat.rail.right`）的可用条目：一个 surface = 一个完整入口。 */
-export async function listRailSurfaces(
+/** 右侧 sidebar 槽位（`chat.sidebar.right`）的可用条目：一个 surface = 一个 rail 入口 + 一块面板容器。 */
+export async function listSidebarSurfaces(
   sessionId?: string,
 ): Promise<Array<{ pluginId: string; key: string; surface: SurfaceRegistration }>> {
   const body = await loadSessionExtensions(sessionId)
   if (body.disabledByFlag) return []
-  const disabled = readDisabled()
   return body.surfaces
-    .filter((s) => s.slot === 'chat.rail.right' && !disabled.has(s.pluginId))
+    .filter((s) => s.slot === 'chat.sidebar.right')
     .map((s) => ({ pluginId: s.pluginId, key: s.key, surface: s }))
-    .sort((a, b) => (a.surface.order ?? 100) - (b.surface.order ?? 100))
+    .sort(
+      (a, b) =>
+        (a.surface.order ?? 100) - (b.surface.order ?? 100) ||
+        a.pluginId.localeCompare(b.pluginId) ||
+        a.surface.id.localeCompare(b.surface.id),
+    )
 }
 
 /**

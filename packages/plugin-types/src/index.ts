@@ -50,15 +50,15 @@ export type PluginStatus = 'active' | 'degraded' | 'disabled' | 'pending' | 'orp
 /**
  * **平台空间**的槽位名：平台自己渲染 chrome 的挂载点（闭合枚举）。
  *
- * - `chat.rail.right` —— 会话页右侧 icon 轨道上的一个按钮 **及其抽屉面板**：
- *   声明一次，宿主渲染按钮，点开就是用该 surface 的 `entry` 加载的面板内容。
+ * - `chat.sidebar.right` —— 会话页右侧 sidebar 布局容器：
+ *   声明一次，宿主渲染左侧 icon 列表入口 + 容器外框，插件内容按 `entry` 挂载。
  */
-export type PlatformSlotName = 'chat.rail.right';
+export type PlatformSlotName = 'chat.sidebar.right';
 
 /**
  * 槽位名两空间：
  *
- * - 平台空间（`chat.rail.right`）：平台定义、平台渲染 chrome
+ * - 平台空间（`chat.sidebar.right`）：平台定义、平台渲染 chrome
  * - 插件空间（`<key>.<name>`，如 `im.channel.create`）：**由某个插件当宿主**时定义的挂载点
  *
  * 插件空间只校验形态（前缀是合法 pluginId 形态），不校验前缀插件是否存在 ——

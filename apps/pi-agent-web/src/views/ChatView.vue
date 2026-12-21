@@ -8,9 +8,14 @@ import MessageList from '../components/chat/MessageList.vue'
 import InputBox from '../components/chat/InputBox.vue'
 import SteerSubBar from '../components/chat/SteerSubBar.vue'
 import SessionInfoModal from '../components/chat/SessionInfoModal.vue'
+import ModelSelector from '../components/chat/ModelSelector.vue'
+import ThinkingSelector from '../components/chat/ThinkingSelector.vue'
+import ContextUsage from '../components/chat/ContextUsage.vue'
+import AppIcon from '../components/ui/AppIcon.vue'
 import SlotHost from '../components/plugin/SlotHost.vue'
-import { listRailSurfaces } from '../plugins/host'
+import { listSidebarSurfaces } from '../plugins/host'
 import { refreshToolCardRules } from '../components/chat/tool-blocks/pluginToolCards'
+import { useMediaQuery } from '../composables/useMediaQuery'
 const route = useRoute()
 const router = useRouter()
 
@@ -69,70 +74,76 @@ const attachments = useAttachments(
   },
 )
 
-// Session info panel (rendered inside the drawer)
-export type ChatDrawerTab = 'run' | 'context' | 'info' | `plugin:${string}`
+// ── 右侧 sidebar（Phase 1）──────────────────────────────────────────────
+//
+// Layout: desktop `[chat-main][rail][chat-sidebar]` (push, no overlay);
+// mobile (`<= 768px`): right sidebar slides in over the conversation with a
+// left icon rail still visible. Open state is NOT persisted; sidebar width is
+// only kept for the lifetime of this page (no localStorage).
 
-/** Drawer titles per tab (the drawer header is shared). */
-const BASE_DRAWER_TITLES = {
+const CHAT_MOBILE_QUERY = '(max-width: 768px)'
+const isMobile = useMediaQuery(CHAT_MOBILE_QUERY)
+
+type BuiltinSidebarTab = 'run' | 'context' | 'info'
+const BASE_DRAWER_TITLES: Record<BuiltinSidebarTab, string> = {
   run: '运行状态',
   context: '上下文',
   info: '会话信息',
-} as const
-
-/** 插件 tab 的标题来自插件声明的 `title`，其余走固定表。 */
-const pluginTabTitles = ref<Record<string, string>>({})
-
-function drawerTitle(tab: ChatDrawerTab | null): string {
-  if (!tab) return ''
-  if (tab.startsWith('plugin:')) return pluginTabTitles.value[tab.slice('plugin:'.length)] ?? '插件'
-  return BASE_DRAWER_TITLES[tab as keyof typeof BASE_DRAWER_TITLES]
 }
 
-/**
- * Right-edge drawer (change: session-streaming-runtime, 8.3/8.4).
- *
- * The rail itself never occupies layout width — it floats over the right gutter
- * (IDE-style, semi-transparent until hover) and the drawer slides OVER the
- * content column instead of squeezing it, so the 860px reading measure is stable
- * whether the drawer is open or closed. The drawer width is user-resizable by
- * dragging its left edge and is remembered across sessions.
- */
-const drawerTab = ref<ChatDrawerTab | null>(null)
-
-const DRAWER_WIDTH_KEY = 'pi-agent:chat-drawer-width'
-const DRAWER_MIN_WIDTH = 280
-const DRAWER_MAX_WIDTH = 760
-
-function initialDrawerWidth(): number {
-  const stored = Number(window.localStorage.getItem(DRAWER_WIDTH_KEY))
-  if (Number.isFinite(stored) && stored >= DRAWER_MIN_WIDTH && stored <= DRAWER_MAX_WIDTH) {
-    return stored
-  }
-  return 380
+interface SidebarSurfaceItem {
+  surfaceKey: string
+  pluginId: string
+  surfaceId: string
+  title: string
+  icon?: string
+  order: number
 }
 
-const drawerWidth = ref(initialDrawerWidth())
-const resizingDrawer = ref(false)
+const builtinTab = ref<BuiltinSidebarTab | null>(null)
+const activeSurface = ref<SidebarSurfaceItem | null>(null)
+const sidebarOpen = computed(() => builtinTab.value !== null || activeSurface.value !== null)
+const drawerTitle = computed(() => {
+  if (activeSurface.value) return activeSurface.value.title
+  return builtinTab.value ? BASE_DRAWER_TITLES[builtinTab.value] : ''
+})
 
-function startDrawerResize(e: MouseEvent) {
+const SIDEBAR_MIN_WIDTH = 280
+const SIDEBAR_DEFAULT_WIDTH = 380
+const CHAT_MIN_WIDTH = 420
+const CHAT_RAIL_WIDTH = 34
+
+const sidebarWidth = ref(SIDEBAR_DEFAULT_WIDTH)
+const viewportWidth = ref(typeof window !== 'undefined' ? window.innerWidth : 1280)
+const maxSidebarWidth = computed(() =>
+  Math.max(SIDEBAR_MIN_WIDTH, viewportWidth.value - CHAT_RAIL_WIDTH - CHAT_MIN_WIDTH),
+)
+const effectiveSidebarWidth = computed(() =>
+  Math.min(Math.max(sidebarWidth.value, SIDEBAR_MIN_WIDTH), maxSidebarWidth.value),
+)
+const resizingSidebar = ref(false)
+
+function onWindowResize(): void {
+  viewportWidth.value = window.innerWidth
+}
+
+function startSidebarResize(e: MouseEvent) {
   e.preventDefault()
-  resizingDrawer.value = true
+  resizingSidebar.value = true
   const startX = e.clientX
-  const startWidth = drawerWidth.value
+  const startWidth = effectiveSidebarWidth.value
 
-  // The drawer is anchored to the right edge, so dragging left (smaller clientX)
-  // must make it wider.
+  // The sidebar is anchored to the right edge, so dragging left makes it wider.
   function onMove(ev: MouseEvent) {
     const next = startWidth + (startX - ev.clientX)
-    drawerWidth.value = Math.min(DRAWER_MAX_WIDTH, Math.max(DRAWER_MIN_WIDTH, next))
+    sidebarWidth.value = Math.min(maxSidebarWidth.value, Math.max(SIDEBAR_MIN_WIDTH, next))
   }
 
   function onUp() {
-    resizingDrawer.value = false
+    resizingSidebar.value = false
     window.removeEventListener('mousemove', onMove)
     window.removeEventListener('mouseup', onUp)
     document.body.style.userSelect = ''
-    window.localStorage.setItem(DRAWER_WIDTH_KEY, String(drawerWidth.value))
   }
 
   document.body.style.userSelect = 'none'
@@ -140,36 +151,87 @@ function startDrawerResize(e: MouseEvent) {
   window.addEventListener('mouseup', onUp)
 }
 
-// 插件 rail 图标（change: plugin-mechanism 6.5）：宿主渲染按钮，插件只声明元数据
-const railPlugins = ref<Array<{ pluginId: string; title: string; icon?: string; order: number }>>([])
+// 插件 sidebar 入口（Phase 1）：一个 surface = 一个 rail 按钮 + 一块面板容器。
+// 平台只提供布局容器；面板内部要不要 tabs / 多视图由插件自己决定。
+const sidebarSurfaces = ref<SidebarSurfaceItem[]>([])
 
-async function loadRailPlugins() {
+const KNOWN_RAIL_ICONS = new Set([
+  'brand','agents','sessions','automation','bell','architecture','wechat','qq','sun','moon',
+  'plus','edit','trash','folder','model','tools','templates','refresh','menu','more',
+  'chevron-down','chevron-left','chevron-right','arrow-left','send','check','close','alert',
+  'code','clock','im','settings','webhook','play','stop',
+])
+
+function isKnownRailIcon(icon: string | undefined): boolean {
+  return !!icon && KNOWN_RAIL_ICONS.has(icon)
+}
+
+async function loadSidebarSurfaces() {
   try {
     const sid = route.params.id as string | undefined
     // 工具卡片规则与会话绑定：切会话时重新拉，避免把上一个会话的插件规则带过来
     void refreshToolCardRules(sid)
-    const items = await listRailSurfaces(sid)
-    railPlugins.value = items.map(({ pluginId, surface }) => ({
+    const items = await listSidebarSurfaces(sid)
+    sidebarSurfaces.value = items.map(({ pluginId, surface }) => ({
+      surfaceKey: `${pluginId}:${surface.id}`,
       pluginId,
-      title: surface.title,
+      surfaceId: surface.id,
+      title: surface.title || surface.id,
       icon: surface.icon,
       order: surface.order ?? 100,
     }))
-    for (const item of railPlugins.value) {
-      pluginTabTitles.value[item.pluginId] = item.title
+    if (activeSurface.value) {
+      const found = sidebarSurfaces.value.find((s) => s.surfaceKey === activeSurface.value!.surfaceKey)
+      activeSurface.value = found ?? null
     }
   } catch (err) {
-    console.warn('[plugin] rail load failed', err)
+    console.warn('[plugin] sidebar surfaces load failed', err)
   }
 }
 
-function toggleDrawer(tab: ChatDrawerTab) {
-  drawerTab.value = drawerTab.value === tab ? null : tab
+function toggleBuiltinSidebar(tab: BuiltinSidebarTab) {
+  if (builtinTab.value === tab && !activeSurface.value) {
+    builtinTab.value = null
+    return
+  }
+  activeSurface.value = null
+  builtinTab.value = tab
+}
+
+function toggleSidebarSurface(item: SidebarSurfaceItem) {
+  if (activeSurface.value?.surfaceKey === item.surfaceKey && !builtinTab.value) {
+    activeSurface.value = null
+    return
+  }
+  builtinTab.value = null
+  activeSurface.value = item
+}
+
+function closeSidebar() {
+  builtinTab.value = null
+  activeSurface.value = null
 }
 
 function closeDrawer() {
-  drawerTab.value = null
+  closeSidebar()
 }
+
+function toggleMobileSidebar() {
+  if (sidebarOpen.value) {
+    closeSidebar()
+    return
+  }
+  builtinTab.value = 'run'
+}
+
+function onSelectModel(provider: string, modelId: string): void {
+  void sse.setModel(provider, modelId)
+}
+
+function onSelectThinking(level: string): void {
+  void sse.setThinkingLevel(level as 'off' | 'low' | 'medium' | 'high')
+}
+
 
 /** Context-window usage for the drawer's context tab (null until first load). */
 const contextUsage = computed(() => sse.contextCache.value?.contextUsage ?? null)
@@ -411,8 +473,10 @@ watch(
 
 onMounted(async () => {
   window.addEventListener('click', onDocClick)
+  window.addEventListener('resize', onWindowResize)
   window.addEventListener('pi:editor-draft', onEditorDraftEvent)
-  void loadRailPlugins()
+  onWindowResize()
+  void loadSidebarSurfaces()
   await loadSessionInfo()
   sse.subscribe()
   sse.subscribeToSteerQueue()
@@ -423,6 +487,7 @@ onMounted(async () => {
 onUnmounted(() => {
   if (chatChangedTimer) clearTimeout(chatChangedTimer)
   window.removeEventListener('click', onDocClick)
+  window.removeEventListener('resize', onWindowResize)
   window.removeEventListener('pi:editor-draft', onEditorDraftEvent)
   sse.unsubscribe()
 })
@@ -430,117 +495,190 @@ onUnmounted(() => {
 
 <template>
   <div class="chat-page">
-    <!-- 顶部状态栏 —— 整页宽，独立于会话内容 -->
+    <!-- 顶部状态栏 —— 整页宽，不参与右侧挤压 -->
     <header class="chat-header">
-     <div class="header-inner">
-      <div class="header-left">
-        <div class="title-block">
-          <!-- 会话名称 -->
-          <div v-if="!isEditingTitle" class="title-display" @dblclick="startEditTitle">
-            <span class="title-text">{{ displayTitle }}</span>
-            <span class="title-hint">双击编辑</span>
+      <div class="header-inner">
+        <div class="header-left">
+          <div class="title-block">
+            <!-- 会话名称 -->
+            <div v-if="!isEditingTitle" class="title-display" @dblclick="startEditTitle">
+              <span class="title-text">{{ displayTitle }}</span>
+              <span class="title-hint">双击编辑</span>
+            </div>
+            <input
+              v-else
+              ref="titleInputRef"
+              v-model="editingTitle"
+              class="title-input"
+              type="text"
+              maxlength="200"
+              placeholder="输入会话名称..."
+              @blur="saveTitle"
+              @keydown.enter="saveTitle"
+              @keydown.escape="cancelEditTitle"
+            />
+            <!-- Agent 名称：小字放在标题下方，不占横向空间 -->
+            <span v-if="agentName" class="agent-name">{{ agentName }}</span>
           </div>
-          <input
-            v-else
-            ref="titleInputRef"
-            v-model="editingTitle"
-            class="title-input"
-            type="text"
-            maxlength="200"
-            placeholder="输入会话名称..."
-            @blur="saveTitle"
-            @keydown.enter="saveTitle"
-            @keydown.escape="cancelEditTitle"
-          />
-          <!-- Agent 名称：小字放在标题下方，不占横向空间 -->
-          <span v-if="agentName" class="agent-name">{{ agentName }}</span>
         </div>
-      </div>
-      <div class="header-right">
-        <!-- 主题切换：亮 / 暗（存 localStorage，首次跟系统） -->
-        <button
-          class="theme-btn"
-          type="button"
-          :title="theme === 'dark' ? '切换到亮色主题' : '切换到暗色主题'"
-          @click="toggleTheme"
-        >
-          <svg
-            v-if="theme === 'dark'"
-            viewBox="0 0 24 24"
-            width="16"
-            height="16"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.8"
-            stroke-linecap="round"
-          >
-            <circle cx="12" cy="12" r="4.2" />
-            <path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6L17 7M7 17l-1.4 1.4" />
-          </svg>
-          <svg
-            v-else
-            viewBox="0 0 24 24"
-            width="16"
-            height="16"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.8"
-            stroke-linecap="round"
-          >
-            <path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z" />
-          </svg>
-        </button>
-        <!-- 连接状态 -->
-        <span :class="['status-dot', sse.connected.value ? 'connected' : 'disconnected']"></span>
-        <!-- 会话动作菜单（⋯）：分叉 / 关闭会话 —— 以后插件也往这里追加项 -->
-        <div class="header-menu-wrap">
+
+        <div class="header-right">
+          <!-- 平台内置 toolbar items（Phase 1）：模型 / 思考等级 / 上下文占用 -->
+          <div v-if="!isMobile" class="header-tools">
+            <ModelSelector :session-id="sessionId" @select="onSelectModel" />
+            <ThinkingSelector :session-id="sessionId" @select="onSelectThinking" />
+            <ContextUsage :session-id="sessionId" />
+          </div>
+
+          <!-- 移动端：侧边栏开合入口（左侧 icon 列表在侧边栏内显示） -->
           <button
-            class="close-btn"
+            v-if="isMobile"
+            class="close-btn sidebar-toggle-btn"
+            :class="{ active: sidebarOpen }"
             type="button"
-            title="更多操作"
-            :aria-expanded="headerMenuOpen"
-            @click.stop="headerMenuOpen = !headerMenuOpen"
+            :title="sidebarOpen ? '收起侧栏' : '展开侧栏'"
+            :aria-expanded="sidebarOpen"
+            @click="toggleMobileSidebar"
           >
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
-              <circle cx="5" cy="12" r="1.7" />
-              <circle cx="12" cy="12" r="1.7" />
-              <circle cx="19" cy="12" r="1.7" />
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="4.5" width="18" height="15" rx="2.5" />
+              <path d="M15 4.5v15" />
             </svg>
           </button>
-          <div v-if="headerMenuOpen" class="header-menu" role="menu">
-            <button class="header-menu-item" type="button" role="menuitem" :disabled="forking" @click="forkCurrent">
-              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                <circle cx="6" cy="6" r="2" />
-                <circle cx="6" cy="18" r="2" />
-                <circle cx="18" cy="12" r="2" />
-                <path d="M6 8v8" />
-                <path d="M8 6h4a4 4 0 0 1 4 4v0" />
+
+          <!-- 主题切换：亮 / 暗（存 localStorage，首次跟系统） -->
+          <button
+            class="theme-btn"
+            type="button"
+            :title="theme === 'dark' ? '切换到亮色主题' : '切换到暗色主题'"
+            @click="toggleTheme"
+          >
+            <svg
+              v-if="theme === 'dark'"
+              viewBox="0 0 24 24"
+              width="16"
+              height="16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+            >
+              <circle cx="12" cy="12" r="4.2" />
+              <path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6L17 7M7 17l-1.4 1.4" />
+            </svg>
+            <svg
+              v-else
+              viewBox="0 0 24 24"
+              width="16"
+              height="16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+            >
+              <path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z" />
+            </svg>
+          </button>
+          <!-- 连接状态 -->
+          <span :class="['status-dot', sse.connected.value ? 'connected' : 'disconnected']"></span>
+          <!-- 会话动作菜单（⋯）：平台动作 + 移动端内置控件 -->
+          <div class="header-menu-wrap">
+            <button
+              class="close-btn"
+              type="button"
+              title="更多操作"
+              :aria-expanded="headerMenuOpen"
+              @click.stop="headerMenuOpen = !headerMenuOpen"
+            >
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
+                <circle cx="5" cy="12" r="1.7" />
+                <circle cx="12" cy="12" r="1.7" />
+                <circle cx="19" cy="12" r="1.7" />
               </svg>
-              <span>{{ forking ? '分叉中…' : '分叉' }}</span>
             </button>
-            <button class="header-menu-item danger" type="button" role="menuitem" @click="closeSession">
-              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-                <path d="M18 6L6 18M6 6l12 12" />
-              </svg>
-              <span>关闭会话</span>
-            </button>
-            <div v-if="headerMenuError" class="header-menu-error">{{ headerMenuError }}</div>
+            <div v-if="headerMenuOpen" class="header-menu" role="menu">
+              <template v-if="isMobile">
+                <div class="header-menu-controls">
+                  <div class="header-menu-control-row">
+                    <span class="header-menu-label">模型</span>
+                    <ModelSelector :session-id="sessionId" @select="onSelectModel" />
+                  </div>
+                  <div class="header-menu-control-row">
+                    <span class="header-menu-label">思考</span>
+                    <ThinkingSelector :session-id="sessionId" @select="onSelectThinking" />
+                  </div>
+                  <div class="header-menu-control-row">
+                    <span class="header-menu-label">上下文</span>
+                    <ContextUsage :session-id="sessionId" />
+                  </div>
+                </div>
+                <div class="header-menu-sep" />
+              </template>
+              <button class="header-menu-item" type="button" role="menuitem" :disabled="forking" @click="forkCurrent">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="6" cy="6" r="2" />
+                  <circle cx="6" cy="18" r="2" />
+                  <circle cx="18" cy="12" r="2" />
+                  <path d="M6 8v8" />
+                  <path d="M8 6h4a4 4 0 0 1 4 4v0" />
+                </svg>
+                <span>{{ forking ? '分叉中…' : '分叉' }}</span>
+              </button>
+              <button class="header-menu-item danger" type="button" role="menuitem" @click="closeSession">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                  <path d="M18 6L6 18M6 6l12 12" />
+                </svg>
+                <span>关闭会话</span>
+              </button>
+              <div v-if="headerMenuError" class="header-menu-error">{{ headerMenuError }}</div>
+            </div>
           </div>
         </div>
       </div>
-     </div>
     </header>
 
-    <!-- 会话内容区 —— 全宽容器（滚动条贴窗口右缘），限宽下沉到内容层 -->
-    <div class="chat-body">
-      <!-- 右侧 icon 轨道：不占布局宽度，浮在右侧留白上（IDE 风） -->
-      <aside class="chat-rail" :class="{ 'rail-active': drawerTab !== null }">
+    <!-- 会话内容区：桌面 [chat-main][rail][sidebar]；移动端 sidebar 覆盖 + 左侧 rail -->
+    <div class="chat-body" :class="{ 'is-mobile': isMobile, 'sidebar-open': sidebarOpen }">
+      <main class="chat-main">
+        <MessageList
+          :messages="sse.messages.value"
+          :sending="isRunning"
+          :agent-id="agentId"
+          :file-attachments-by-msg="sse.fileAttachmentsByMsg.value"
+          :has-more="sse.historyHasMore.value"
+          :rewind-disabled="isRunning || rewinding"
+          @rewind="rewindTo"
+          :loading-older="sse.loadingOlder.value"
+          :retrying="sse.retryStatus.value"
+          @load-older="sse.loadOlder"
+          @retry="(text: string, aid: string) => sse.retry(text, aid)"
+          @dismiss-error="(id: string) => sse.clearError(id)"
+        />
+        <!-- 底部区（steer + 输入框）与消息列同宽、一起随 chat-main 居中收窄 -->
+        <div class="chat-footer">
+          <SteerSubBar :steering="sse.steeringQueue.value" />
+          <InputBox
+            :session-id="sessionId"
+            :agent-id="agentId"
+            :disabled="!sse.connected.value"
+            :sending="isRunning"
+            :draft="pendingEditorText"
+            :attachments-uploader="attachments"
+            @send="handleSend"
+            @abort="sse.abort"
+            @dispatch-command="(name: string, args: string) => sse.dispatchCommand(name, args)"
+          />
+        </div>
+      </main>
+
+      <!-- 悬浮 icon 列表：透明布局 gutter，无长条边框/背景栏；随 sidebar 边界移动 -->
+      <aside class="chat-rail" :class="{ 'rail-active': sidebarOpen }">
         <button
           class="rail-btn"
-          :class="{ active: drawerTab === 'run' }"
+          :class="{ active: builtinTab === 'run' }"
           type="button"
           title="运行状态"
-          @click="toggleDrawer('run')"
+          @click="toggleBuiltinSidebar('run')"
         >
           <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <path d="M3 12h4l2.5-6 4 12 2.5-6h5" />
@@ -548,10 +686,10 @@ onUnmounted(() => {
         </button>
         <button
           class="rail-btn"
-          :class="{ active: drawerTab === 'context' }"
+          :class="{ active: builtinTab === 'context' }"
           type="button"
           title="上下文"
-          @click="toggleDrawer('context')"
+          @click="toggleBuiltinSidebar('context')"
         >
           <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="9" />
@@ -561,10 +699,10 @@ onUnmounted(() => {
         </button>
         <button
           class="rail-btn"
-          :class="{ active: drawerTab === 'info' }"
+          :class="{ active: builtinTab === 'info' }"
           type="button"
           title="会话信息"
-          @click="toggleDrawer('info')"
+          @click="toggleBuiltinSidebar('info')"
         >
           <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="9" />
@@ -572,157 +710,126 @@ onUnmounted(() => {
             <line x1="12" y1="8" x2="12.01" y2="8" />
           </svg>
         </button>
-        <!-- 插件槽位 chat.rail.right：一个 surface = 一个按钮 + 它的抽屉面板 -->
+        <!-- 插件槽位 chat.sidebar.right：一个 surface = 一个 rail 入口 + 一块面板容器 -->
         <button
-          v-for="item in railPlugins"
-          :key="item.pluginId"
+          v-for="item in sidebarSurfaces"
+          :key="item.surfaceKey"
           class="rail-btn"
-          :class="{ active: drawerTab === `plugin:${item.pluginId}` }"
+          :class="{ active: activeSurface?.surfaceKey === item.surfaceKey }"
           type="button"
           :title="item.title"
+          :aria-label="item.title"
           :data-plugin-id="item.pluginId"
-          @click="toggleDrawer(`plugin:${item.pluginId}`)"
+          :data-surface-id="item.surfaceId"
+          @click="toggleSidebarSurface(item)"
         >
-          <span class="rail-plugin-mark">{{ item.title.slice(0, 1) }}</span>
+          <AppIcon v-if="isKnownRailIcon(item.icon)" :name="item.icon!" :size="16" />
+          <span v-else class="rail-plugin-mark">{{ item.title.slice(0, 1) }}</span>
         </button>
       </aside>
 
-      <!-- 右侧抽屉：盖在内容上方（不挤压读宽） -->
-      <transition name="drawer">
-        <section
-          v-if="drawerTab !== null"
-          class="chat-drawer"
-          :class="{ 'drawer-resizing': resizingDrawer }"
-          :style="{ width: drawerWidth + 'px' }"
-          @keydown.escape="closeDrawer"
-        >
-          <div
-            class="drawer-resize"
-            role="separator"
-            aria-orientation="vertical"
-            title="拖动调整宽度"
-            @mousedown="startDrawerResize"
-          />
-          <header class="drawer-head">
-            <span class="drawer-title">{{ drawerTitle(drawerTab) }}</span>
-            <button class="drawer-close" type="button" title="关闭" @click="closeDrawer">
-              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M18 6L6 18M6 6l12 12" />
-              </svg>
-            </button>
-          </header>
-
-          <SessionInfoModal
-            v-if="drawerTab === 'info'"
-            :session-id="sessionId"
-            embedded
-          />
-
-          <div v-if="drawerTab === 'run'" class="drawer-body">
-            <div class="drawer-row">
-              <span class="drawer-key">状态</span>
-              <span class="drawer-val" :class="sse.run.running.value ? 'val-running' : 'val-idle'">
-                {{ sse.run.running.value ? '运行中' : '空闲' }}
-              </span>
-            </div>
-            <div class="drawer-row">
-              <span class="drawer-key">已用时</span>
-              <span class="drawer-val">{{ formatDuration(sse.run.elapsedMs.value) }}</span>
-            </div>
-            <div class="drawer-row">
-              <span class="drawer-key">待处理 steer</span>
-              <span class="drawer-val">{{ sse.run.pendingSteer.value }}</span>
-            </div>
-            <div class="drawer-row">
-              <span class="drawer-key">待处理 follow-up</span>
-              <span class="drawer-val">{{ sse.run.pendingFollowUp.value }}</span>
-            </div>
-            <div class="drawer-sep" />
-            <div class="drawer-row">
-              <span class="drawer-key">最近用量</span>
-              <span class="drawer-val">{{ lastUsage ? '有' : '—' }}</span>
-            </div>
-            <template v-if="lastUsage">
-              <div class="drawer-row drawer-sub">
-                <span class="drawer-key">input / output</span>
-                <span class="drawer-val">{{ formatTokens(lastUsage.input) }} / {{ formatTokens(lastUsage.output) }}</span>
-              </div>
-              <div class="drawer-row drawer-sub">
-                <span class="drawer-key">cache read / write</span>
-                <span class="drawer-val">{{ formatTokens(lastUsage.cacheRead) }} / {{ formatTokens(lastUsage.cacheWrite) }}</span>
-              </div>
-            </template>
-          </div>
-
-          <div v-else-if="drawerTab === 'context'" class="drawer-body">
-            <div class="drawer-row">
-              <span class="drawer-key">已用上下文</span>
-              <span class="drawer-val">{{ formatTokens(contextUsage?.tokens) }}</span>
-            </div>
-            <div class="drawer-row">
-              <span class="drawer-key">窗口上限</span>
-              <span class="drawer-val">{{ formatTokens(contextUsage?.contextWindow) }}</span>
-            </div>
-            <div class="drawer-row">
-              <span class="drawer-key">占比</span>
-              <span class="drawer-val">{{ contextUsage?.percent === null || contextUsage?.percent === undefined ? '—' : `${Math.round(contextUsage.percent)}%` }}</span>
-            </div>
-            <div class="drawer-bar">
-              <div class="drawer-bar-fill" :style="{ width: `${Math.max(0, Math.min(100, contextUsage?.percent ?? 0))}%` }" />
-            </div>
-            <div class="drawer-note">百分比为 SDK 估算值；压缩（compaction）刚发生时可能暂为未知。</div>
-          </div>
-          <!-- 插件槽位 chat.rail.right：抽屉内容用同一 surface 的 mountKey 加载 -->
-          <div
-            v-else-if="drawerTab.startsWith('plugin:')"
-            class="drawer-body"
-            :data-plugin-id="drawerTab.slice('plugin:'.length)"
-          >
-            <SlotHost
-              slot="chat.rail.right"
-              :session-id="sessionId"
-              :plugin-id="drawerTab.slice('plugin:'.length)"
-            />
-          </div>
-        </section>
-      </transition>
-
-      <MessageList
-        :messages="sse.messages.value"
-        :sending="isRunning"
-        :agent-id="agentId"
-        :file-attachments-by-msg="sse.fileAttachmentsByMsg.value"
-        :has-more="sse.historyHasMore.value"
-        :rewind-disabled="isRunning || rewinding"
-        @rewind="rewindTo"
-        :loading-older="sse.loadingOlder.value"
-        :retrying="sse.retryStatus.value"
-        @load-older="sse.loadOlder"
-        @retry="(text: string, aid: string) => sse.retry(text, aid)"
-        @dismiss-error="(id: string) => sse.clearError(id)"
-      />
-      <!-- 底部区（steer + 输入框）保持 768 居中，与消息内容列对齐 -->
-      <div class="chat-footer">
-        <SteerSubBar
-          :steering="sse.steeringQueue.value"
+      <!-- 右侧停靠 sidebar（桌面挤压 / 移动端覆盖并保留左侧 icon 列表） -->
+      <section
+        v-if="sidebarOpen"
+        class="chat-sidebar"
+        :class="{ 'drawer-resizing': resizingSidebar }"
+        :style="isMobile ? undefined : { width: effectiveSidebarWidth + 'px' }"
+        @keydown.escape="closeSidebar"
+      >
+        <div
+          v-if="!isMobile"
+          class="drawer-resize"
+          role="separator"
+          aria-orientation="vertical"
+          title="拖动调整宽度"
+          @mousedown="startSidebarResize"
         />
-        <InputBox
+        <header class="drawer-head">
+          <span class="drawer-title">{{ drawerTitle }}</span>
+          <button class="drawer-close" type="button" title="关闭" @click="closeSidebar">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M18 6L6 18M6 6l12 12" />
+            </svg>
+          </button>
+        </header>
+
+        <SessionInfoModal
+          v-if="builtinTab === 'info'"
           :session-id="sessionId"
-          :agent-id="agentId"
-          :disabled="!sse.connected.value"
-          :sending="isRunning"
-          :usage="lastUsage"
-          :draft="pendingEditorText"
-          :attachments-uploader="attachments"
-          @send="handleSend"
-          @abort="sse.abort"
-          @dispatch-command="(name: string, args: string) => sse.dispatchCommand(name, args)"
-          @set-model="(p: string, m: string) => sse.setModel(p, m)"
-          @set-thinking-level="(l: 'off' | 'low' | 'medium' | 'high') => sse.setThinkingLevel(l)"
+          embedded
         />
-      </div>
-    </div>
 
+        <div v-if="builtinTab === 'run'" class="drawer-body">
+          <div class="drawer-row">
+            <span class="drawer-key">状态</span>
+            <span class="drawer-val" :class="sse.run.running.value ? 'val-running' : 'val-idle'">
+              {{ sse.run.running.value ? '运行中' : '空闲' }}
+            </span>
+          </div>
+          <div class="drawer-row">
+            <span class="drawer-key">已用时</span>
+            <span class="drawer-val">{{ formatDuration(sse.run.elapsedMs.value) }}</span>
+          </div>
+          <div class="drawer-row">
+            <span class="drawer-key">待处理 steer</span>
+            <span class="drawer-val">{{ sse.run.pendingSteer.value }}</span>
+          </div>
+          <div class="drawer-row">
+            <span class="drawer-key">待处理 follow-up</span>
+            <span class="drawer-val">{{ sse.run.pendingFollowUp.value }}</span>
+          </div>
+          <div class="drawer-sep" />
+          <div class="drawer-row">
+            <span class="drawer-key">最近用量</span>
+            <span class="drawer-val">{{ lastUsage ? '有' : '—' }}</span>
+          </div>
+          <template v-if="lastUsage">
+            <div class="drawer-row drawer-sub">
+              <span class="drawer-key">input / output</span>
+              <span class="drawer-val">{{ formatTokens(lastUsage.input) }} / {{ formatTokens(lastUsage.output) }}</span>
+            </div>
+            <div class="drawer-row drawer-sub">
+              <span class="drawer-key">cache read / write</span>
+              <span class="drawer-val">{{ formatTokens(lastUsage.cacheRead) }} / {{ formatTokens(lastUsage.cacheWrite) }}</span>
+            </div>
+          </template>
+        </div>
+
+        <div v-else-if="builtinTab === 'context'" class="drawer-body">
+          <div class="drawer-row">
+            <span class="drawer-key">已用上下文</span>
+            <span class="drawer-val">{{ formatTokens(contextUsage?.tokens) }}</span>
+          </div>
+          <div class="drawer-row">
+            <span class="drawer-key">窗口上限</span>
+            <span class="drawer-val">{{ formatTokens(contextUsage?.contextWindow) }}</span>
+          </div>
+          <div class="drawer-row">
+            <span class="drawer-key">占比</span>
+            <span class="drawer-val">{{ contextUsage?.percent === null || contextUsage?.percent === undefined ? '—' : `${Math.round(contextUsage.percent)}%` }}</span>
+          </div>
+          <div class="drawer-bar">
+            <div class="drawer-bar-fill" :style="{ width: `${Math.max(0, Math.min(100, contextUsage?.percent ?? 0))}%` }" />
+          </div>
+          <div class="drawer-note">百分比为 SDK 估算值；压缩（compaction）刚发生时可能暂为未知。</div>
+        </div>
+
+        <!-- 插件槽位 chat.sidebar.right：按 (pluginId, surfaceId) 精确挂载 -->
+        <div
+          v-else-if="activeSurface"
+          class="drawer-body sidebar-plugin-body"
+          :data-plugin-id="activeSurface.pluginId"
+          :data-surface-id="activeSurface.surfaceId"
+        >
+          <SlotHost
+            slot="chat.sidebar.right"
+            :session-id="sessionId"
+            :plugin-id="activeSurface.pluginId"
+            :surface-id="activeSurface.surfaceId"
+          />
+        </div>
+      </section>
+    </div>
   </div>
 </template>
 
@@ -766,15 +873,12 @@ onUnmounted(() => {
   width: 100%;
 }
 
-/* 会话内容区 —— 全宽（不再限宽居中）：滚动条属于窗口，紧贴右缘。
- * 限宽下沉到两层内容：
- *   - MessageList 内部 .messages-column（768 居中，消息可读宽度不变）
- *   - .chat-footer（steer + 输入框，768 居中，与消息列对齐） */
-/* 会话内容区 —— 全宽容器（滚动条贴窗口右缘），限宽下沉到内容层。
- * position: relative 让右侧 icon 轨道与抽屉能相对它绝对定位（轨道/抽屉不占布局宽度）。 */
+/* 会话内容区：桌面三列 [chat-main][rail][chat-sidebar]（右栏挤压，消息列与输入区
+ * 在 chat-main 内居中收窄）；移动端 sidebar 覆盖会话区（保留左侧 icon 列表）。
+ * 限宽下沉到 MessageList 的 .messages-column 与 .chat-footer。 */
 .chat-body {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   flex: 1;
   min-height: 0;
   width: 100%;
@@ -782,21 +886,32 @@ onUnmounted(() => {
   position: relative;
 }
 
-/* ── 右侧 icon 轨道（IDE 风）：浮在右侧留白上、平时半透明、不挤压内容 ── */
-.chat-rail {
-  position: absolute;
-  top: 8px;
-  right: 6px;
-  /* Above the drawer on purpose: the rail must stay clickable while a drawer is
-   * open, so switching tabs (or closing) never requires hitting the drawer body. */
-  z-index: 30;
+.chat-main {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
+}
+
+/* ── 右侧 icon 列表：悬浮样式（透明 gutter、无长条边框/背景栏） ──
+ * 作为透明布局列位于 chat-main 与 chat-sidebar 之间；只占 34px gutter，
+ * 图标栈默认半透明、hover/展开时变清晰。面板展开时随边界一起左移。 */
+.chat-rail {
+  width: 34px;
+  flex: 0 0 34px;
+  align-self: flex-start;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
   gap: 4px;
-  padding: 4px;
+  margin-top: 4px;
+  padding: 8px 3px;
   border-radius: 10px;
+  background: transparent;
   opacity: 0.38;
-  transition: opacity 0.18s ease;
+  transition: opacity 0.18s ease, background-color 0.18s ease, box-shadow 0.18s ease;
 }
 
 .chat-rail:hover,
@@ -836,26 +951,20 @@ onUnmounted(() => {
   color: var(--accent, #3b82f6);
 }
 
-/* ── 右侧抽屉：盖在内容上方，不挤压 860px 读宽 ── */
-.chat-drawer {
-  position: absolute;
-  top: 0;
-  /* Leaves the 44px gutter that hosts the icon rail, so the rail stays visible
-   * and clickable while the drawer is open (IDE activity-bar behavior). */
-  right: 44px;
-  bottom: 0;
-  z-index: 20;
-  /* width comes from the resizable state (inline style) */
-  min-width: 280px;
-  max-width: 82vw;
+/* ── 右侧停靠 sidebar（宿主渲染外框；插件只挂内容） ── */
+.chat-sidebar {
+  position: relative;
+  flex: 0 0 auto;
+  height: 100%;
+  min-height: 0;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   background: var(--surface, #fff);
   border-left: 1px solid var(--border, #e5e7eb);
-  box-shadow: -8px 0 24px rgb(0 0 0 / 0.06);
 }
 
-/* Left-edge resize handle: a 6px strip straddling the drawer border. */
+/* Left-edge resize handle: a 6px strip straddling the sidebar border. */
 .drawer-resize {
   position: absolute;
   top: 0;
@@ -863,16 +972,16 @@ onUnmounted(() => {
   left: -3px;
   width: 6px;
   cursor: col-resize;
-  z-index: 1;
+  z-index: 2;
 }
 
 .drawer-resize:hover,
-.chat-drawer.drawer-resizing .drawer-resize {
+.chat-sidebar.drawer-resizing .drawer-resize {
   background: var(--accent, #3b82f6);
   opacity: 0.45;
 }
 
-.chat-drawer.drawer-resizing {
+.chat-sidebar.drawer-resizing {
   user-select: none;
 }
 
@@ -913,6 +1022,12 @@ onUnmounted(() => {
   padding: 12px 14px;
   overflow-y: auto;
   font-size: 13px;
+  flex: 1;
+  min-height: 0;
+}
+
+.sidebar-plugin-body {
+  padding: 12px 14px;
 }
 
 .drawer-row {
@@ -967,15 +1082,9 @@ onUnmounted(() => {
   color: var(--text-secondary, #6b7280);
 }
 
-/* 抽屉进出场：从右侧滑入 */
-.drawer-enter-active,
-.drawer-leave-active { transition: transform 0.18s ease, opacity 0.18s ease; }
-.drawer-enter-from,
-.drawer-leave-to { transform: translateX(12px); opacity: 0; }
-
 .chat-footer {
   width: 100%;
-  /* 内容宽保持 860；padding 用于底部留白（含移动端 safe-area） */
+  /* 内容宽保持与消息列一致；padding 用于底部留白（含移动端 safe-area） */
   max-width: 888px;
   margin: 0 auto;
   padding: 0 14px calc(14px + env(safe-area-inset-bottom));
@@ -993,8 +1102,20 @@ onUnmounted(() => {
 .header-right {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
   flex-shrink: 0;
+}
+
+.header-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sidebar-toggle-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 /* 标题块：标题在上、Agent 名在下（小字），整体占满 header 左侧可用宽度 */
@@ -1199,6 +1320,35 @@ onUnmounted(() => {
   color: var(--danger);
 }
 
+.header-menu-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 2px 5px;
+}
+
+.header-menu-control-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 5px 7px;
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.header-menu-label {
+  flex: none;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.header-menu-sep {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--border-subtle);
+}
+
 .header-menu-error {
   padding: 6px 9px 4px;
   color: var(--danger, #ef4444);
@@ -1208,12 +1358,54 @@ onUnmounted(() => {
 
 @media (max-width: 768px) {
   .chat-header {
-    padding: 0 12px;
+    padding: 0 10px;
+  }
+
+  .header-right {
+    gap: 4px;
   }
 
   .chat-footer {
     max-width: 100%;
     padding: 0 10px calc(12px + env(safe-area-inset-bottom));
+  }
+
+  /* 移动端：sidebar 是从右侧滑入的全宽覆盖层；左侧保留 icon 列表，
+   * 面板占剩余宽度（不是底部 sheet，也不挤压会话区）。 */
+  .chat-body.is-mobile .chat-rail {
+    display: none;
+  }
+
+  .chat-body.is-mobile.sidebar-open .chat-rail {
+    display: flex;
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 32;
+    width: 34px;
+    flex: none;
+    margin: 0;
+    padding: 10px 3px;
+    align-self: auto;
+    border-radius: 0;
+    opacity: 1;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .chat-body.is-mobile .chat-sidebar {
+    position: absolute;
+    inset: 0;
+    z-index: 30;
+    width: auto !important;
+    padding-left: 34px;
+    border-left: 0;
+    box-shadow: 0 0 28px rgb(0 0 0 / 0.16);
+  }
+
+  .chat-body.is-mobile .chat-sidebar .drawer-resize {
+    display: none;
   }
 
   .title-block {

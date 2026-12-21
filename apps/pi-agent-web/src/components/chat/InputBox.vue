@@ -7,7 +7,7 @@
  *   - Pill row on top (image attachments with × button — clicking × removes
  *     both the pill AND the corresponding marker from the textarea text)
  *   - Textarea on top of pill row
- *   - Toolbar on bottom with: + (attach), Model selector, Thinking selector, Steer button (when agent working)
+ *   - Toolbar on bottom: left zone (attach → plugins expanding right) + right zone (plugins expanding left → steer/send)
  *   - Top edge of wrapper is draggable to resize height (CSS resize: vertical)
  *   - Steer button (⚡) only visible when agent is working (sending=true)
  *
@@ -22,12 +22,8 @@
 import { ref, onMounted, onUnmounted, nextTick, computed, watch } from 'vue'
 import type { SlashCommand, ModelInfo } from '../../composables/useSSE'
 import { useSSE } from '../../composables/useSSE'
-import type { MessageUsageDTO } from '@pi-agent-platform/shared-types'
 import type { UploadedAttachment } from '../../composables/useAttachments'
 import SlashCommandMenu from './SlashCommandMenu.vue'
-import ModelSelector from './ModelSelector.vue'
-import ThinkingSelector from './ThinkingSelector.vue'
-import ContextUsage from './ContextUsage.vue'
 import ImagePill from './ImagePill.vue'
 
 /**
@@ -50,12 +46,6 @@ const props = defineProps<{
   disabled?: boolean
   sending: boolean
   /**
-   * Usage of the latest assistant message (change: session-streaming-runtime, 9.4).
-   * Rendered as a compact `in/out · cache` chip ONLY when the worker reported it —
-   * history replay carries no usage, so the chip simply does not exist there.
-   */
-  usage?: MessageUsageDTO | null
-  /**
    * 外部草稿（change: session-tree-and-fork）。分支面板「改这句重发」把文本塞进来，
    * 用户改完再发 —— 这就是 pi `/tree` 的语义（leaf 已挪到该消息的 parent）。
    */
@@ -73,13 +63,10 @@ const emit = defineEmits<{
   send: [message: string, attachedImages: Array<{ mimeType: string; data: string }>]
   abort: []
   dispatchCommand: [name: string, args: string]
-  setModel: [provider: string, modelId: string]
-  setThinkingLevel: [level: string]
 }>()
 
 // Subscribed via useSSE().registerContextHandler (commands + models + session fields).
-// SlashCommandMenu / ModelSelector / ThinkingSelector also subscribe themselves and
-// don't need props from this component anymore.
+// SlashCommandMenu subscribes itself and doesn't need props from this component.
 const sse = useSSE({ sessionId: props.sessionId })
 const commands = computed<SlashCommand[]>(() => sse.contextCache.value?.commands ?? [])
 
@@ -597,18 +584,13 @@ onUnmounted(() => {
           @change="onPickerChange"
         />
 
-        <ModelSelector
-          :session-id="sessionId"
-          @select="(p: string, mid: string) => emit('setModel', p, mid)"
-        />
-        <ThinkingSelector
-          :session-id="sessionId"
-          @select="(l: string) => emit('setThinkingLevel', l)"
-        />
-        <ContextUsage :session-id="sessionId" />
+        <!-- Phase 3: chat.composer.left slot (插件左侧功能区，向右扩展) -->
+        <span class="composer-slot" data-slot="chat.composer.left" />
       </div>
 
       <div class="toolbar-right">
+        <!-- Phase 3: chat.composer.right slot (插件右侧功能区，向左扩展) -->
+        <span class="composer-slot" data-slot="chat.composer.right" />
         <!-- Steer button: only visible when agent is working -->
         <button
           v-if="sending"
@@ -756,6 +738,15 @@ onUnmounted(() => {
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
+}
+
+.composer-slot {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.composer-slot:empty {
+  display: none;
 }
 
 .toolbar-icon-btn {
