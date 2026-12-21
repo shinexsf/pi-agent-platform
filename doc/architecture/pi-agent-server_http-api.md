@@ -115,7 +115,7 @@ interface SessionContextDTO {
 
 | 端点 | 方法 | 说明 |
 |---|---|---|
-| `/api/plugins` | GET | 静态事实：`{ plugins: PluginEntryDTO[], disabledByFlag, pluginsDir, facetSupport }`；每条含 `id` / `key` / `version` / `source` / `status` / `reason?` / `description?` / `author?` / `homepage?` / `facets` / `declaredFacets` / `loadedFacets` / `entries` / `dir`；`switches` 为历史兼容字段恒为 `{}`（facet 级开关已废弃，页面不展示）（`requires` 已删） |
+| `/api/plugins` | GET | 静态事实：`{ plugins: PluginEntryDTO[], disabledByFlag, pluginsDir, facetSupport }`；每条含 `id` / `key` / `version` / `apiVersion?` / `source` / `status` / `reason?` / `description?` / `author?` / `homepage?` / `facets` / `declaredFacets` / `loadedFacets` / `entries` / `dir`；`switches` 为历史兼容字段恒为 `{}`（facet 级开关已废弃，页面不展示）（`requires` 已删） |
 | `/api/plugins/reload` | GET | 强制重读 registry 快照（registry 变更也会被 `fs.watch` 自动失效） |
 | `/api/plugins/<key>` | GET | **单插件详情**：`{ detail: { plugin, entryPoints, manifestPath, registryEntry } }`（无 `dependencies`）；`<key>` = `piServer.key`，未知 → 404 |
 | `/api/plugins/<key>/extensions` | GET | 统一运行期注册中心单插件完整贡献：`{ pluginId, key, loaded, extensions: { menus, pages, headerActions, routes, surfaces, toolCards, rejected[], registerError? }, interop: { topics, services }, actions: PluginActionDTO[], reverseMethods: string[], static: { facets, declaredFacets, loadedFacets, skillPaths, entryPoints, workerPath?, extensionPath?, actionDescriptors[] } \| null, declared: { worker?, extension?, errors? }, rejected[], registerError? }`；未装载返回空集合（不 404）。worker/extension 真实运行期注册采集不到（详情页提示运行后看会话资源），`declared` 只是可选 `describe()` 静态声明 |

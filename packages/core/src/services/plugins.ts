@@ -211,6 +211,7 @@ export function toPluginEntryDTO(plugin: LoadedPlugin): PluginEntryDTO {
     id: plugin.entry.id,
     key: plugin.key,
     version: manifest?.version ?? '?',
+    apiVersion: manifest?.apiVersion,
     source: plugin.source,
     status: plugin.status,
     reason: plugin.reason,

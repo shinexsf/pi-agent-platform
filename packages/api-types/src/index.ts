@@ -325,6 +325,8 @@ export interface PluginEntryDTO {
   /** 插件内部 key（`piServer.key`；路由前缀 / 方法前缀 / namespace / 默认工具名前缀）。 */
   key: string;
   version: string;
+  /** 插件契约版本（`piServer.apiVersion`）；清单缺失时为空。 */
+  apiVersion?: string;
   /** 来源：`npm` 从 registry 安装（installed.json 台账），`local` 本地目录登记（plugin add）。 */
   source: 'npm' | 'local';
   status: PluginStatus;

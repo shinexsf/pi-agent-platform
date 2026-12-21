@@ -23,14 +23,13 @@ import type {
   PluginExtensionsResponse,
 } from '@pi-agent-platform/api-types';
 import type { PluginFacetName } from '@shinexsf/pi-plugin-types';
-import AppIcon from '../../components/ui/AppIcon.vue';
 import InfoTip from '../../components/ui/InfoTip.vue';
 import { toast } from '../../composables/useFeedback';
 
 const PAGE_HINT =
   '平台插件：装在 ~/.pi/server/plugins 的插件包，通过 facet 约定向平台贡献能力。' +
   '本页只读——安装/卸载走 pi-server plugin 命令（见底部命令）。' +
-  '状态是静态检查结果：运行期是否真的加载成功，要看会话的调试信息。';
+  '状态是静态检查结果：Server 运行期是否成功看详情页的「Server 运行期贡献」，worker/extension 需实际启动会话后看会话资源。';
 
 const FACET_LABEL: Record<PluginFacetName, string> = {
   server: 'server',
@@ -42,7 +41,7 @@ const FACET_LABEL: Record<PluginFacetName, string> = {
 const FACET_ORDER: PluginFacetName[] = ['web', 'server', 'worker', 'extension'];
 
 /** facet 的展示状态：把四个事实压成一句人话，但不丢信息（详情里仍分列）。 */
-type FacetBadge = 'ready' | 'declared-only' | 'off' | 'broken' | 'absent' | 'unregistered';
+type FacetBadge = 'ready' | 'declared-only' | 'off' | 'broken' | 'unregistered';
 
 const plugins = ref<PluginEntryDTO[]>([]);
 const pluginsDir = ref('');
@@ -64,7 +63,7 @@ const STATUS_LABEL: Record<string, string> = {
 };
 
 const STATUS_HINT: Record<string, string> = {
-  active: '静态检查通过；运行期是否加载成功见会话调试信息',
+  active: '静态检查通过；Server 运行期看详情页贡献，worker/extension 需运行会话后看会话资源',
   degraded: '能扫描到但不可完整加载，原因见下方',
   disabled: '已在 registry 中停用（任何 facet 都不加载）',
   pending: '变更待下次 spawn 生效',
@@ -323,8 +322,6 @@ onMounted(load);
             <dl class="kv">
               <dt>安装目录</dt>
               <dd class="mono">{{ detail.plugin.dir }}</dd>
-              <dt>安装时间</dt>
-              <dd>{{ detail.plugin.installedAt ?? '-' }}</dd>
               <dt>描述</dt>
               <dd>{{ detail.plugin.description ?? '（插件未声明）' }}</dd>
               <dt v-if="detail.plugin.author">作者</dt>
@@ -731,21 +728,9 @@ onMounted(load);
   color: var(--danger, #b91c1c);
 }
 
-.facet-absent {
-  background: transparent;
-  border-color: var(--border, #e8ebf0);
-  color: var(--text-muted, #b6bcc7);
-  opacity: 0.6;
-}
-
 .facet-unregistered {
   background: var(--surface-subtle, #f4f5f7);
   border-color: var(--border, #e3e6ec);
-  color: var(--text-muted, #6b7280);
-}
-
-.dep-summary {
-  font-size: 11.5px;
   color: var(--text-muted, #6b7280);
 }
 
