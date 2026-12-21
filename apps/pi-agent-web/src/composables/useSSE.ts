@@ -172,6 +172,8 @@ export function useSSE(options: UseSSEOptions) {
     result?: string
     isError?: boolean
     durationMs?: number
+    startedAt?: number
+    endedAt?: number
     images?: MessageDTO['images']
   }
   const toolResultCache = new Map<string, ToolResultCacheEntry>()
@@ -366,6 +368,7 @@ export function useSSE(options: UseSSEOptions) {
       // 未回填结果的 toolCall（例如 SSE 断开/重连窗口内丢了 tool_result 事件），
       // 稍后从历史补一次，避免长任务中卡片一直停在 loading 直到整轮结束才自愈。
       const shouldHealUnresolvedToolCalls = delta.role === 'assistant' && hasUnresolvedToolCalls()
+      const now = Date.now()
       const msg: MessageDTO = {
         id: targetId,
         parentId: delta.parentId,
@@ -384,7 +387,8 @@ export function useSSE(options: UseSSEOptions) {
         errorMessage: delta.errorMessage,
         usage: delta.usage,
         durationMs: delta.durationMs,
-        timestamp: Date.now(),
+        timestamp: now,
+        startedAt: now,
       }
       hydrateToolCallsFromCache(msg)
       ;(msg as any).__liveTouched = ++liveDeltaSeq
@@ -405,6 +409,8 @@ export function useSSE(options: UseSSEOptions) {
       if (typeof cached.result === 'string' && tc.result === undefined) tc.result = cached.result
       if (typeof cached.isError === 'boolean') tc.isError = cached.isError
       if (typeof cached.durationMs === 'number' && tc.durationMs === undefined) tc.durationMs = cached.durationMs
+      if (typeof cached.startedAt === 'number' && tc.startedAt === undefined) tc.startedAt = cached.startedAt
+      if (typeof cached.endedAt === 'number' && tc.endedAt === undefined) tc.endedAt = cached.endedAt
       if (cached.images && !tc.images) tc.images = cached.images
     }
   }
@@ -420,12 +426,16 @@ export function useSSE(options: UseSSEOptions) {
             result: tc.result,
             isError: tc.isError,
             durationMs: tc.durationMs,
+            startedAt: tc.startedAt,
+            endedAt: tc.endedAt,
             images: tc.images,
           })
         } else {
           if (prev.result === undefined && tc.result !== undefined) prev.result = tc.result
           if (prev.isError === undefined && typeof tc.isError === 'boolean') prev.isError = tc.isError
           if (prev.durationMs === undefined && typeof tc.durationMs === 'number') prev.durationMs = tc.durationMs
+          if (prev.startedAt === undefined && typeof tc.startedAt === 'number') prev.startedAt = tc.startedAt
+          if (prev.endedAt === undefined && typeof tc.endedAt === 'number') prev.endedAt = tc.endedAt
           if (!prev.images && tc.images) prev.images = tc.images
         }
       }
@@ -461,13 +471,18 @@ export function useSSE(options: UseSSEOptions) {
    */
   function applyToolResultToCall(
     toolCallId: string,
-    patch: { result?: string; isError?: boolean; durationMs?: number },
+    patch: { result?: string; isError?: boolean; durationMs?: number; startedAt?: number; endedAt?: number },
   ) {
     if (!toolCallId) return
     const next: ToolResultCacheEntry = { ...(toolResultCache.get(toolCallId) ?? {}) }
     if (typeof patch.result === 'string') next.result = patch.result
     if (typeof patch.isError === 'boolean') next.isError = patch.isError
     if (typeof patch.durationMs === 'number') next.durationMs = patch.durationMs
+    if (typeof patch.startedAt === 'number') next.startedAt = patch.startedAt
+    if (typeof patch.endedAt === 'number' && next.endedAt === undefined) next.endedAt = patch.endedAt
+    if (next.startedAt === undefined && typeof next.endedAt === 'number' && typeof next.durationMs === 'number') {
+      next.startedAt = Math.max(0, next.endedAt - next.durationMs)
+    }
     toolResultCache.set(toolCallId, next)
     // 更新所有携带该 toolCallId 的消息副本（不要命中第一条就 return：
     // 历史/实时对账极端情况下可能有重复副本，漏掉任何一条都会永久 loading）。
@@ -477,6 +492,8 @@ export function useSSE(options: UseSSEOptions) {
       if (typeof next.result === 'string') tc.result = next.result
       if (typeof next.isError === 'boolean') tc.isError = next.isError
       if (typeof next.durationMs === 'number') tc.durationMs = next.durationMs
+      if (typeof next.startedAt === 'number') tc.startedAt = next.startedAt
+      if (typeof next.endedAt === 'number') tc.endedAt = next.endedAt
     }
   }
 
@@ -496,7 +513,7 @@ export function useSSE(options: UseSSEOptions) {
     // 注意：不要拿 delta.durationMs 盖 tc.durationMs —— 那是 toolResult 消息
     // 自身的墙钟，不是工具执行耗时；工具耗时只认 toolCalls[].durationMs。
     const durationMs = typeof incoming?.durationMs === 'number' ? incoming.durationMs : undefined
-    applyToolResultToCall(delta.toolCallId, { result, isError, durationMs })
+    applyToolResultToCall(delta.toolCallId, { result, isError, durationMs, endedAt: Date.now() })
   }
 
   // ── Provider-failure / auto-retry bookkeeping ──
@@ -826,6 +843,7 @@ export function useSSE(options: UseSSEOptions) {
           result: typeof incoming.result === 'string' ? incoming.result : '',
           isError: typeof incoming.isError === 'boolean' ? incoming.isError : undefined,
           durationMs: typeof incoming.durationMs === 'number' ? incoming.durationMs : undefined,
+          endedAt: Date.now(),
         })
       } catch (err) {
         console.error('[SSE] failed to parse tool_result:', err)
@@ -844,6 +862,7 @@ export function useSSE(options: UseSSEOptions) {
           if (!tc) continue
           if (incoming.name) tc.name = incoming.name
           if (incoming.args && Object.keys(incoming.args).length > 0) tc.args = incoming.args
+          if (tc.startedAt === undefined) tc.startedAt = Date.now()
           return
         }
       } catch (err) {
@@ -1091,6 +1110,9 @@ export function useSSE(options: UseSSEOptions) {
       result: string
       isError: boolean
       images: MessageDTO['images']
+      durationMs?: number
+      startedAt?: number
+      endedAt?: number
     }>()
     for (const m of msgs) {
       if (m.role === 'toolResult' && m.toolCallId) {
@@ -1098,6 +1120,9 @@ export function useSSE(options: UseSSEOptions) {
           result: m.content ?? '',
           isError: m.isError === true,
           images: m.images,
+          durationMs: m.durationMs,
+          startedAt: m.startedAt,
+          endedAt: m.timestamp > 0 ? m.timestamp : undefined,
         })
       }
     }
@@ -1111,6 +1136,9 @@ export function useSSE(options: UseSSEOptions) {
             tc.result = r.result
             tc.isError = r.isError
             if (r.images) tc.images = r.images
+            if (tc.durationMs === undefined && typeof r.durationMs === 'number') tc.durationMs = r.durationMs
+            if (tc.startedAt === undefined && typeof r.startedAt === 'number') tc.startedAt = r.startedAt
+            if (tc.endedAt === undefined && typeof r.endedAt === 'number') tc.endedAt = r.endedAt
           }
         }
       }

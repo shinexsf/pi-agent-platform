@@ -1,6 +1,6 @@
 {
   "name": "@shinexsf/pi-server",
-  "version": "0.0.3-alpha.5",
+  "version": "0.0.3-alpha.7",
   "description": "CLI for installing, running, and managing the pi-agent-platform server",
   "type": "module",
   "main": "./dist/bin.js",

@@ -322,6 +322,8 @@ export function createSessionsRouter(
         model?: string;
         provider?: string;
         stopReason?: string;
+        durationMs?: number;
+        startedAt?: number;
         /** Assistant-only provider failure text (pi `AssistantMessage.errorMessage`). */
         errorMessage?: string;
         isError?: boolean;
@@ -358,6 +360,8 @@ export function createSessionsRouter(
               stopReason?: string;
               /** Assistant-only: reason text pi stores next to `stopReason: 'error'`. */
               errorMessage?: string;
+              /** pi JSONL persists the wall-clock duration for assistant / toolResult messages. */
+              durationMs?: number;
               toolCallId?: string;
               toolName?: string;
               isError?: boolean;
@@ -478,6 +482,8 @@ export function createSessionsRouter(
             if (!Number.isNaN(parsed)) ts = parsed;
           }
           if (ts === 0 && typeof msg.timestamp === 'number') ts = msg.timestamp;
+          const durationMs = typeof msg.durationMs === 'number' ? msg.durationMs : undefined;
+          const startedAt = durationMs !== undefined && ts > 0 ? Math.max(0, ts - durationMs) : undefined;
 
           messages.push({
             id: entry.id ?? `msg-${messages.length}`,
@@ -494,6 +500,8 @@ export function createSessionsRouter(
             // Provider failures carry no content blocks — without this the history
             // replay of a failed turn renders as an empty assistant bubble.
             errorMessage: typeof msg.errorMessage === 'string' ? msg.errorMessage : undefined,
+            ...(durationMs !== undefined ? { durationMs } : {}),
+            ...(startedAt !== undefined ? { startedAt } : {}),
             isError,
             // Image blocks (user-pasted or read-tool) ride along as base64.
             // Only emit the field when present (avoid pollution for messages

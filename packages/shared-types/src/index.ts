@@ -346,10 +346,12 @@ export interface ToolCallDTO {
   isError?: boolean;
   /**
    * Tool execution wall time in ms, from pi's monotonic `tool_execution_end.durationMs`.
-   * Undefined for history replay (the JSONL does not store it) — clients MUST render
-   * "no data" rather than 0.
+   * Undefined when unknown — clients MUST render "no data" rather than 0.
    */
   durationMs?: number;
+  /** Wall-clock start / end timestamps (epoch ms) when known (live tool events or JSONL history). */
+  startedAt?: number;
+  endedAt?: number;
   /** Image blocks attached to a toolResult message (e.g. read-tool returned an image).
    *  Carried onto the assistant's toolCall via `mergeToolResultsIntoCalls` in useSSE.
    *  Distinct from user-pasted images (which live on the assistant's sibling user message),
@@ -399,6 +401,8 @@ export interface MessageDTO {
    *  Same shape for both paths — single render path in `<MessageItem>` / `<ImageGrid>`. */
   images?: Array<{ mimeType: string; data: string; sha256?: string }>;
   timestamp: number; // epoch ms
+  /** Wall-clock start timestamp (epoch ms) when known; pairs with `durationMs`. */
+  startedAt?: number;
   /**
    * Model usage for this assistant message (change: session-streaming-runtime).
    * Realtime stream only: history replay leaves it undefined (pi's JSONL does not

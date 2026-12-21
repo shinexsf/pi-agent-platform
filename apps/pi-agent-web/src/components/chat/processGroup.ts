@@ -29,6 +29,10 @@ export type ProcessBlock =
       messageId: string
       text: string
       streaming: boolean
+      /** Wall-clock start of the owning assistant message (epoch ms), when known. */
+      startedAt?: number
+      /** Assistant message wall-clock duration (epoch ms), when known. */
+      durationMs?: number
     }
   | {
       key: string
@@ -36,6 +40,9 @@ export type ProcessBlock =
       messageId: string
       tc: ToolCall
       streaming: boolean
+      /** Wall-clock start of the owning assistant message (epoch ms), when known. */
+      startedAt?: number
+      durationMs?: number
     }
 
 export interface ProcessGroupItem {
@@ -85,6 +92,8 @@ export function buildDisplayItems(messages: MessageDTO[], sending: boolean): Dis
     const isAssistantError = isAssistant && msg.stopReason === 'error'
     if (isAssistant && !isAssistantError) {
       const streaming = Boolean((msg as any).__isStreaming)
+      const startedAt = typeof msg.startedAt === 'number' && msg.startedAt > 0 ? msg.startedAt : msg.timestamp
+      const durationMs = typeof msg.durationMs === 'number' ? msg.durationMs : undefined
       if ((msg.thinking ?? '').trim().length > 0) {
         pending.push({
           key: `${msg.id}:thinking`,
@@ -92,6 +101,8 @@ export function buildDisplayItems(messages: MessageDTO[], sending: boolean): Dis
           messageId: msg.id,
           text: msg.thinking ?? '',
           streaming,
+          startedAt,
+          durationMs,
         })
       }
       // assistant 正文永远单独显示，不折进过程组。
@@ -123,6 +134,8 @@ export function buildDisplayItems(messages: MessageDTO[], sending: boolean): Dis
           messageId: msg.id,
           tc,
           streaming,
+          startedAt,
+          durationMs,
         })
       }
       continue

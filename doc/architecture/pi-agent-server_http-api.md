@@ -298,6 +298,7 @@ reason: worker-death                       ← session 对象终态（close/崩�
 ```
 
 > **流式渲染契约**：`message_update` 是**累积式**的（worker 维护 running total，客户端直接覆盖而非追加）；`blocks` 可选，携带未闭合块的 `open` 标记，供客户端只重渲染未闭合块、其余命中缓存。
+> **墙钟计时字段**：assistant / toolResult 消息可带 `startedAt`（当前消息开始时刻）与 `durationMs`（JSONL / 实时投影都提供）；`toolCalls[]` 可带 `startedAt` / `endedAt`（实时 `tool_call` / `tool_result` 与历史合并时补齐），供工作过程摘要头按区间计时。
 >
 > **`run` 字段三处一致**：`session_snapshot` 帧、`GET /api/sessions/:id`、`GET /api/sessions/:id/context` 都带同一份 `run`；客户端以 SSE 帧为准、HTTP 为初值。
 >

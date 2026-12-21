@@ -82,6 +82,7 @@ flowchart TB
 - **工具卡片**（`components/chat/tool-blocks/`）：按工具名分派专用卡片（read/edit/bash/shell/grep/find/ls/write/fetch 等），无专用卡回落 `DefaultCard`；**插件可通过 R10 `toolCard` 接管整卡或 header/body/footer 区域**。MCP 工具按前缀走通用卡，不拆命名空间展示。
 - **用户消息气泡 / 消息渲染**：默认 `.message-user-bubble` 样式不变；R12 `messageRenderers` 支持 `user-bubble`（整气泡替换）、`user-images` / `user-files`（默认气泡内图片/文件区域替换）、`system-event`（内置 `SystemEventCard.vue` 解析信封，插件可替换）、`custom-message`（内置 `CustomMessageCard.vue`，插件可按 `match` customType 替换）；`plugins/messageRenderers.ts` 选 order 最小规则，`PluginUserMessageBubble.vue` 调 `mountMessageRenderer()` 挂载 `web/<entry>.js`；外层 `.message-user` 与「回到这里」按钮仍由平台渲染。
 - **工具卡折叠例外**：`processGroup.ts` 将匹配 `toolCard.fold === 'never'` 的工具调用拆出过程组，`MessageList.vue` 用 `StandaloneToolBlock.vue` 独立渲染；其余工具照常进 `ProcessGroup`。
+- **工作过程摘要头**：`ProcessGroup` 的耗时按过程组墙钟区间计算（首个块 `startedAt` → 运行中 `now` / 结束后最后一块/tool `endedAt`），不再累加各工具 `durationMs`；运行中每 250ms 刷新。实时工具数用图标 + 数字（title 保留完整文案），窄屏收紧间距并 `overflow:hidden` 防止摘要头撑宽会话页。
 - **system-event / custom_message**：普通用户消息以 `<system-event` 开头时渲染 `SystemEventCard`（不再当蓝色气泡）；pi `custom_message` / `role:"custom"` 历史与实时消息进入 `CustomMessageCard`（display=false 跳过）。
 - **Markdown / Mermaid**：代码高亮 token 走主题变量；Mermaid 图使用 `htmlLabels: false`、按真实包围盒扩 viewBox、无限画布缩放平移；流式未闭合 fence 先显示源码。
 

@@ -9,7 +9,7 @@
   - 所有块始终保持挂载（用 grid 0fr/1fr 折叠），tool 卡片本地展开状态不会丢
 -->
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch, onBeforeUnmount } from 'vue'
 import MarkdownView from './MarkdownView.vue'
 import PluginToolCard from './tool-blocks/PluginToolCard.vue'
 import { resolveToolBlock } from './tool-blocks'
@@ -86,13 +86,61 @@ const toolOk = computed(
 const toolFailed = computed(
   () => toolBlocks.value.filter((b) => b.tc.isError === true).length,
 )
+// 摘要头耗时 = 过程组的墙钟区间（首次开始 → 现在 / 最后一次结束），
+// 不是把并行/多次工具调用的 durationMs 直接相加。
+const now = ref(Date.now())
+let tickTimer: ReturnType<typeof setInterval> | null = null
+function syncTicker() {
+  if (props.live) {
+    if (tickTimer !== null) return
+    now.value = Date.now()
+    tickTimer = setInterval(() => {
+      now.value = Date.now()
+    }, 250)
+  } else if (tickTimer !== null) {
+    clearInterval(tickTimer)
+    tickTimer = null
+  }
+}
+watch(() => props.live, syncTicker, { immediate: true })
+onBeforeUnmount(() => {
+  if (tickTimer !== null) clearInterval(tickTimer)
+  tickTimer = null
+})
+
 const durationLabel = computed(() => {
-  const total = toolBlocks.value.reduce(
-    (sum, b) => sum + (typeof b.tc.durationMs === 'number' ? b.tc.durationMs : 0),
-    0,
-  )
+  const valid = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0
+  let start = Infinity
+  let end = 0
+  for (const block of props.blocks) {
+    if (block.type === 'thinking') {
+      if (valid(block.startedAt)) start = Math.min(start, block.startedAt)
+      if (valid(block.startedAt) && typeof block.durationMs === 'number') {
+        end = Math.max(end, block.startedAt + Math.max(0, block.durationMs))
+      } else if (valid(block.startedAt)) {
+        end = Math.max(end, block.startedAt)
+      }
+      continue
+    }
+    const tc = block.tc
+    const started = valid(tc.startedAt) ? tc.startedAt : valid(block.startedAt) ? block.startedAt : undefined
+    if (started !== undefined) start = Math.min(start, started)
+    let blockEnd: number | undefined
+    if (valid(tc.endedAt)) blockEnd = tc.endedAt
+    else if (started !== undefined && typeof tc.durationMs === 'number') blockEnd = started + Math.max(0, tc.durationMs)
+    else if (started !== undefined) blockEnd = started
+    if (valid(blockEnd)) end = Math.max(end, blockEnd)
+  }
+  if (!Number.isFinite(start)) return null
+  const finalEnd = props.live ? Math.max(end, now.value) : end
+  const total = Math.max(0, finalEnd - start)
   if (total <= 0) return null
-  return total >= 1000 ? `${(total / 1000).toFixed(1)}s` : `${total}ms`
+  if (total >= 60_000) {
+    const mins = Math.floor(total / 60_000)
+    const secs = Math.round((total % 60_000) / 1000)
+    return secs > 0 ? `${mins}m${secs}s` : `${mins}m`
+  }
+  return total >= 1000 ? `${(total / 1000).toFixed(1)}s` : `${Math.round(total)}ms`
 })
 </script>
 
@@ -104,7 +152,22 @@ const durationLabel = computed(() => {
       <span class="pg-live">正在执行</span>
       <span class="pg-sep" />
       <span class="pg-metric">{{ turns }} 轮</span>
-      <span v-if="toolTotal > 0" class="pg-metric mut">已调用 {{ toolTotal }} 个工具</span>
+      <span v-if="toolTotal > 0" class="pg-metric mut" :title="`已调用 ${toolTotal} 个工具`">
+        <svg
+          viewBox="0 0 24 24"
+          width="11"
+          height="11"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M14.5 5.5a4 4 0 0 0-5 5L4 16l4 4 5.5-5.5a4 4 0 0 0 5-5l-2.6 2.6-4-4z" />
+        </svg>
+        {{ toolTotal }}
+      </span>
       <span v-if="toolOk > 0" class="pg-metric ok" :title="`成功 ${toolOk} 次`">
         <svg
           viewBox="0 0 24 24"
@@ -287,7 +350,11 @@ const durationLabel = computed(() => {
   display: flex;
   align-items: center;
   gap: 8px;
+  box-sizing: border-box;
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
   min-height: 36px;
   padding: 5px 8px;
   border: 0;
@@ -308,7 +375,11 @@ const durationLabel = computed(() => {
   display: flex;
   align-items: center;
   gap: 8px;
+  box-sizing: border-box;
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
   min-height: 36px;
   padding: 5px 8px;
   font-size: 12.5px;
@@ -367,6 +438,16 @@ const durationLabel = computed(() => {
 
 .pg-spacer {
   flex: 1 1 auto;
+  min-width: 0;
+}
+
+@media (max-width: 480px) {
+  .pg-summary,
+  .pg-running {
+    gap: 5px;
+    padding: 5px 6px;
+    font-size: 12px;
+  }
 }
 
 .pg-chev {
