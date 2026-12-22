@@ -1,6 +1,6 @@
 {
   "name": "@shinexsf/pi-plugin-types",
-  "version": "0.0.3-alpha.8",
+  "version": "0.0.3-alpha.9",
   "description": "TypeScript contract types for pi-agent-platform plugins (types-only, versioned with @shinexsf/pi-server)",
   "type": "module",
   "main": "./dist/index.d.ts",

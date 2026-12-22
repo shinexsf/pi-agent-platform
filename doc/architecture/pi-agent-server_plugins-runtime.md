@@ -174,7 +174,7 @@ interface ToolbarActionDefinition {
 `ui.page` 还带一个 `nav?: boolean`（默认 `true`）：`nav: false` = **只登记路由、不占导航项**，用于"入口在别处但需要一个正式页面"——例如顶栏铃铛的面板里放「查看全部」跳到 `/notifications`，这样既不用在导航里再造一个同名入口，也有正式页可分享/刷新。
 
 - 槽位名**分两空间**：
-  - **平台空间**（闭合枚举：`chat.sidebar.right` / `chat.composer.left` / `chat.composer.right`）：平台自己渲染 chrome（sidebar = 左侧 icon 列表 + 容器外框；composer = 输入区左右功能区，按 order 线性挂载，宿主控制禁用态与移动端隐藏），加一个要改平台 UI 并发版
+  - **平台空间**（闭合枚举：`chat.sidebar.right` / `chat.composer.left` / `chat.composer.right`）：平台自己渲染 chrome（sidebar = 左侧 icon 列表 + 容器外框；composer = 输入区左右功能区，按 order 线性挂载，宿主控制禁用态；PC / 移动端都展示，移动端紧凑图标），加一个要改平台 UI 并发版
   - **插件空间**（`<key>.<name>`，如 `im.channel.create`，`key` = 宿主插件 `piServer.key`）：**由某个插件当宿主**时定义的挂载点，提供方注册。平台只校验形态（前缀是合法 key 形态、且不落在保留命名空间 `chat` / `__core__`），**不校验**前缀插件是否存在
   - 保留命名空间是必要的：不加的话注册 `chat.sidebar.left` / `chat.composer.top` 就能冒充平台挂载点
 - **宿主插件自己装载**：插件空间槽位（作用域 `global`）进 `GET /api/extensions` 的 `surfaces`，每项带**服务端生成的 `url`**（`/plugins/<key>/web/<component>.js?v=<rev>`）。消费方直接 `import(url)`，平台不渲染、也不许消费方自己拼路径

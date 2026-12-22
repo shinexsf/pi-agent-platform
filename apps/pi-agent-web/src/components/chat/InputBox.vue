@@ -764,9 +764,10 @@ onUnmounted(() => {
   opacity: 0.55;
   pointer-events: none;
 }
+/* 移动端不再隐藏 composer 槽位（插件以紧凑图标按钮展示） */
 @media (max-width: 768px) {
   .composer-slot {
-    display: none !important;
+    gap: 2px;
   }
 }
 
