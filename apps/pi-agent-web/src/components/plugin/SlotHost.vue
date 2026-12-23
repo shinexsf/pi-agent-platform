@@ -7,6 +7,7 @@
  */
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { PluginSlotName } from '@shinexsf/pi-plugin-types'
+import type { PluginWebHost } from '@shinexsf/pi-plugin-types/web'
 import { mountSlot } from '../../plugins/host'
 
 const props = defineProps<{
@@ -16,6 +17,8 @@ const props = defineProps<{
   pluginId?: string
   /** 只挂某个 surface（同一插件多个 surface 时精确区分）。 */
   surfaceId?: string
+  /** sidebar surface 的打开上下文（host.sidebar）。 */
+  sidebar?: PluginWebHost['sidebar']
 }>()
 
 const el = ref<HTMLElement | null>(null)
@@ -30,6 +33,7 @@ async function refresh() {
     sessionId: props.sessionId,
     onlyPluginId: props.pluginId,
     onlySurfaceId: props.surfaceId,
+    sidebar: props.sidebar,
   })
   if (disposed) {
     unmount()
@@ -43,7 +47,7 @@ onMounted(() => {
 })
 
 watch(
-  () => [props.slot, props.sessionId, props.pluginId, props.surfaceId],
+  () => [props.slot, props.sessionId, props.pluginId, props.surfaceId, props.sidebar?.activationKey],
   () => void refresh(),
 )
 

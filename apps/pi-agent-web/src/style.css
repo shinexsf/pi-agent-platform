@@ -1328,6 +1328,46 @@ textarea.control {
 }
 
 
+/* ── 插件 host.ui.sheet（底部抽屉，挂 body；补全样式避免无样式塌到页面底部）── */
+.plugin-sheet-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background: rgb(0 0 0 / 0.28);
+}
+
+.plugin-sheet {
+  display: flex;
+  flex-direction: column;
+  width: min(560px, 100%);
+  max-height: 78vh;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-bottom: 0;
+  border-radius: 14px 14px 0 0;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 -8px 30px rgb(0 0 0 / 0.18);
+}
+
+.plugin-sheet-head {
+  flex: none;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.plugin-sheet-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 14px 16px;
+}
+
 /* ── 插件 toast（统一顶部居中，不遮挡底部输入区）────────────────────────────── */
 .plugin-toast-host {
   position: fixed;

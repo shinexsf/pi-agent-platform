@@ -91,6 +91,47 @@ export type PluginMessageRendererContext =
   | { target: 'system-event'; snapshot: PluginSystemEventSnapshot }
   | { target: 'custom-message'; snapshot: PluginCustomMessageSnapshot };
 
+/** 打开/定位右侧 sidebar surface 时传给面板的上下文（R9）。 */
+export interface PluginSidebarSurfaceContext {
+  /** 当前激活的 surface id（对应 `SurfaceRegistration.id`）。 */
+  surfaceId: string;
+  /** 最近一次通过 `host.ui.openSidebar(surfaceId, payload)` 传入的载荷；用户点 rail 图标打开时为 undefined。 */
+  payload?: unknown;
+  /** 每次打开/重新定位递增；同一 surface 多次通过 API 打开会得到新的 key（面板据此重新定位）。 */
+  activationKey: number;
+}
+
+/**
+ * 要打开的 sidebar surface 目标。
+ * - 字符串 = 当前插件自己的 surfaceId（简写，向后兼容）
+ * - 对象：`{ surfaceId }` 也默认当前插件；`{ key, surfaceId }` 按插件内部 key 跨插件定位；
+ *   `{ pluginId, surfaceId }` 按完整包名精确跨插件定位（两者都给时同时匹配）。
+ */
+export type SidebarSurfaceTarget =
+  | string
+  | {
+      /** 目标插件完整包名（如 `@shinexsf/plugin-preview`）。 */
+      pluginId?: string;
+      /** 目标插件内部 key（如 `preview`）。 */
+      key?: string;
+      /** 目标 surface id（如 `preview.rail`）。 */
+      surfaceId: string;
+    };
+
+export type OpenSidebarFailureReason =
+  | 'invalid_target'
+  | 'no_chat_view'
+  | 'surface_not_found'
+  | 'unhandled';
+
+/** `host.ui.openSidebar` 的结果：失败时调用方可处理，平台也会自动给一条弱提示（不依赖调用方）。 */
+export interface OpenSidebarResult {
+  ok: boolean;
+  reason?: OpenSidebarFailureReason;
+  /** 可直接展示给用户的弱提示文案。 */
+  message?: string;
+}
+
 export interface PluginWebHost {
   readonly pluginId: string;
   /** 插件内部 key（`/api/p/<key>/...` 路由前缀）。 */
@@ -115,7 +156,10 @@ export interface PluginWebHost {
     /** 取二进制（图片、下载文件）。路径前缀同样是 `/api/p/<key>/`。 */
     blob(path: string): Promise<Blob>;
   };
-  /** 宿主 UI 能力。 */
+  /**
+   * 宿主通用浏览器 UI 能力（所有挂载点都有：页面 / 管理页动作面板 / 会话槽位 / 工具卡 / 消息渲染器等）。
+   * 未来通用组件（如 confirm）也归这里；会话专属能力由具体方法在非会话上下文给出失败结果。
+   */
   ui: {
     /**
      * 站内跳转（SPA 路由，不整页刷新）。
@@ -128,7 +172,23 @@ export interface PluginWebHost {
     sheet(options: { title?: string; render: (el: HTMLElement) => void | (() => void) }): () => void;
     /** 轻提示。 */
     toast(message: string, kind?: 'info' | 'success' | 'error'): void;
+    /**
+     * 打开当前会话的右侧 sidebar 并激活一个 `chat.sidebar.right` surface（支持跨插件）。
+     *
+     * - `target` 可为 surfaceId 字符串（当前插件自己的 surface）或 `{ key, surfaceId }` /
+     *   `{ pluginId, surfaceId }`（跨插件，目标 surface 必须在当前会话已注册/可用）
+     * - `payload` 通过目标面板的 `host.sidebar.payload` 原样传入（普通 JSON / 内存对象，不要传 DOM/函数）
+     * - 仅会话页（ChatView）有效；管理页等无聊天侧栏的上下文会返回 `{ ok:false, reason:'no_chat_view' }`
+     * - 返回 `OpenSidebarResult`：找不到/未启用时带 `reason` 与可展示 `message`；调用方可选择不处理，
+     *   平台会自动显示一条弱提示，不依赖插件自己报错
+     */
+    openSidebar(target: SidebarSurfaceTarget, payload?: unknown): Promise<OpenSidebarResult>;
   };
+  /**
+   * 当前面板被打开时由宿主注入的 sidebar 上下文（仅 `chat.sidebar.right` surface 有值）；
+   * 其它挂载点（工具卡 / composer 槽位 / 页面等）为 undefined。
+   */
+  readonly sidebar?: PluginSidebarSurfaceContext;
     /** 工具卡片专属能力；非卡片挂载点下为 `undefined`。 */
   toolCard?: ToolCardHostExtras;
   /**

@@ -16,8 +16,15 @@ import type {
   WithPlugin,
 } from '@pi-agent-platform/api-types'
 import type { MenuRegistration, MessageRendererRegistration, PageRegistration, SurfaceRegistration, ToolbarActionDefinition, ToolCardRegistration } from '@shinexsf/pi-plugin-types'
-import type { PluginMessageRendererContext, PluginWebHost, ToolCallSnapshot } from '@shinexsf/pi-plugin-types/web'
+import type {
+  OpenSidebarResult,
+  PluginMessageRendererContext,
+  PluginWebHost,
+  SidebarSurfaceTarget,
+  ToolCallSnapshot,
+} from '@shinexsf/pi-plugin-types/web'
 import { dispatchPluginEvent, onPluginEvent } from './eventBus'
+import { requestOpenSidebar } from './sidebarNavigation'
 
 /** 插件 web 入口导出的契约（panel / modal / page / slot / toolCard 用 mount）。 */
 export interface PluginWebModule {
@@ -136,6 +143,8 @@ export interface MountHostOptions {
   sessionId?: string
   /** 消息渲染器上下文（只有 messageRenderer 挂载点才传）。 */
   messageRenderer?: PluginWebHost['messageRenderer']
+  /** sidebar surface 上下文（只有 chat.sidebar.right 面板挂载点才传）。 */
+  sidebar?: PluginWebHost['sidebar']
   /** 工具卡片上下文（只有卡片挂载点才传）。 */
   toolCard?: {
     snapshot: ToolCallSnapshot
@@ -149,7 +158,7 @@ function resolveTheme(): 'light' | 'dark' {
 }
 
 /** 极简 toast（不引第三方，样式走 CSS 变量；统一挂顶部居中容器，避免压住底部输入区）。 */
-function showToast(message: string, kind: 'info' | 'success' | 'error' = 'info'): void {
+export function showToast(message: string, kind: 'info' | 'success' | 'error' = 'info'): void {
   let host = document.getElementById('plugin-toast-host')
   if (!host) {
     host = document.createElement('div')
@@ -219,6 +228,24 @@ async function pluginApi(key: string, method: string, path: string, body?: unkno
   return parsed
 }
 
+function normalizeSidebarTarget(
+  ownPluginId: string,
+  target: SidebarSurfaceTarget,
+): { pluginId?: string; key?: string; surfaceId: string } | null {
+  if (typeof target === 'string') {
+    const surfaceId = target.trim()
+    return surfaceId ? { pluginId: ownPluginId, surfaceId } : null
+  }
+  if (!target || typeof target !== 'object') return null
+  const surfaceId = typeof target.surfaceId === 'string' ? target.surfaceId.trim() : ''
+  if (!surfaceId) return null
+  const pluginId = typeof target.pluginId === 'string' && target.pluginId.trim() ? target.pluginId.trim() : undefined
+  const key = typeof target.key === 'string' && target.key.trim() ? target.key.trim() : undefined
+  // 没给 pluginId/key = 当前插件自己的 surface
+  if (!pluginId && !key) return { pluginId: ownPluginId, surfaceId }
+  return { ...(pluginId ? { pluginId } : {}), ...(key ? { key } : {}), surfaceId }
+}
+
 export function createPluginHost(options: MountHostOptions): PluginWebHost {
   const { pluginId, key, sessionId } = options
   return {
@@ -255,7 +282,36 @@ export function createPluginHost(options: MountHostOptions): PluginWebHost {
       },
       sheet: showSheet,
       toast: showToast,
+      openSidebar: async (
+        target: SidebarSurfaceTarget,
+        payload?: unknown,
+      ): Promise<OpenSidebarResult> => {
+        const normalized = normalizeSidebarTarget(pluginId, target)
+        if (!normalized) {
+          const message = '打开侧边栏失败：缺少有效的 surfaceId'
+          const result: OpenSidebarResult = {
+            ok: false,
+            reason: 'invalid_target',
+            message,
+          }
+          showToast(message, 'info')
+          console.warn('[plugin] openSidebar invalid target', pluginId, target)
+          return result
+        }
+        const result = await requestOpenSidebar({
+          pluginId,
+          target: normalized,
+          payload,
+        })
+        if (!result.ok) {
+          if (result.message) showToast(result.message, 'info')
+          else showToast('无法打开侧边栏', 'info')
+          console.warn('[plugin] openSidebar failed', pluginId, normalized, result)
+        }
+        return result
+      },
     },
+    sidebar: options.sidebar,
     messageRenderer: options.messageRenderer,
     toolCard: options.toolCard
       ? {
@@ -334,7 +390,12 @@ const mountError = (el: HTMLElement, pluginId: string, err: unknown): void => {
 export async function mountSlot(
   container: HTMLElement,
   slot: SurfaceRegistration['slot'],
-  options: { sessionId?: string; onlyPluginId?: string; onlySurfaceId?: string } = {},
+  options: {
+    sessionId?: string
+    onlyPluginId?: string
+    onlySurfaceId?: string
+    sidebar?: PluginWebHost['sidebar']
+  } = {},
 ): Promise<() => void> {
   const body = await loadSessionExtensions(options.sessionId)
   const mounted: Array<() => void> = []
@@ -349,7 +410,15 @@ export async function mountSlot(
     container.appendChild(el)
     try {
       const mod = await importPluginModule(surface.pluginId, surface.key, surface.entry)
-      const cleanup = mod.mount(el, createPluginHost({ pluginId: surface.pluginId, key: surface.key, sessionId: options.sessionId }))
+      const cleanup = mod.mount(
+        el,
+        createPluginHost({
+          pluginId: surface.pluginId,
+          key: surface.key,
+          sessionId: options.sessionId,
+          sidebar: options.sidebar,
+        }),
+      )
       mounted.push(() => {
         try {
           if (typeof cleanup === 'function') cleanup()

@@ -75,13 +75,20 @@ function toggle() {
 const dragOrigin = ref<{ x: number; y: number } | null>(null)
 const DRAG_THRESHOLD = 4
 
+function isInteractiveTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null
+  return Boolean(el?.closest('button, a, input, textarea, select, label'))
+}
+
 function onHeadMouseDown(e: MouseEvent) {
+  if (isInteractiveTarget(e.target)) return
   dragOrigin.value = { x: e.clientX, y: e.clientY }
 }
 
 function onHeadMouseUp(e: MouseEvent) {
   const origin = dragOrigin.value
   dragOrigin.value = null
+  if (isInteractiveTarget(e.target)) return
   if (!origin || props.streaming) return
   if (Math.hypot(e.clientX - origin.x, e.clientY - origin.y) < DRAG_THRESHOLD) {
     toggle()

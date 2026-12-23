@@ -15,6 +15,7 @@ import PluginToolCard from './tool-blocks/PluginToolCard.vue'
 import { resolveToolBlock } from './tool-blocks'
 import { ruleFor } from './tool-blocks/pluginToolCards'
 import type { ProcessBlock } from './processGroup'
+import { requestFilePreview } from '../../plugins/filePreview'
 
 const props = defineProps<{
   blocks: ProcessBlock[]
@@ -30,6 +31,10 @@ const expanded = computed(() => !hasTools.value || props.live || pinnedExpanded.
 function toggle() {
   if (props.live) return
   pinnedExpanded.value = !pinnedExpanded.value
+}
+
+function openFile(path: string) {
+  void requestFilePreview({ sessionId: props.sessionId, path })
 }
 
 // Thinking 块：流式输出时默认展开全文，输出结束后自动折成一行；
@@ -320,6 +325,7 @@ const durationLabel = computed(() => {
                 :call="b.tc"
                 :streaming="b.streaming"
                 :label="b.binding.label"
+                @open-file="openFile"
               />
             </template>
           </template>

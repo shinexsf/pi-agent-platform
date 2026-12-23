@@ -8,6 +8,7 @@ import PluginToolCard from './tool-blocks/PluginToolCard.vue';
 import { resolveToolBlock } from './tool-blocks';
 import { ruleFor } from './tool-blocks/pluginToolCards';
 import type { ToolDisplayItem } from './processGroup';
+import { requestFilePreview } from '../../plugins/filePreview';
 
 const props = defineProps<{
   block: ToolDisplayItem;
@@ -17,6 +18,10 @@ const props = defineProps<{
 const rule = computed(() => ruleFor(props.block.tc.name));
 const replaceRule = computed(() => (rule.value && rule.value.mode === 'replace' ? rule.value : undefined));
 const binding = computed(() => resolveToolBlock(props.block.tc.name));
+
+function openFile(path: string) {
+  void requestFilePreview({ sessionId: props.sessionId, path });
+}
 </script>
 
 <template>
@@ -34,6 +39,7 @@ const binding = computed(() => resolveToolBlock(props.block.tc.name));
       :call="block.tc"
       :streaming="block.streaming"
       :label="binding.label"
+      @open-file="openFile"
     />
   </div>
 </template>

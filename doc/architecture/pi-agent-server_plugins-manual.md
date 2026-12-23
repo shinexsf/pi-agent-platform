@@ -288,7 +288,15 @@ export function register(host) {
 }
 ```
 
-`chat.sidebar.right` 是一个**布局容器**：平台渲染左侧 icon 列表与 sidebar 外框（桌面停靠挤压 / 移动端覆盖 + 左侧 icon 列表），面板内部要几个 tabs / 视图/多列由插件自己决定；旧槽位 `chat.rail.right` 已移除（不做兼容）。一个 surface 用 `(pluginId + surface.id)` 精确区分，同一插件可以注册多个入口。
+`chat.sidebar.right` 是一个**布局容器**：平台渲染左侧 icon 列表、sidebar 外框与公共顶栏（标题、默认/半屏/最大停靠/完全展开四个宽度模式按钮、关闭；移动端隐藏宽度按钮；面板内部要几个 tabs / 视图/多列由插件自己决定）；旧槽位 `chat.rail.right` 已移除（不做兼容）。一个 surface 用 `(pluginId + surface.id)` 精确区分，同一插件可以注册多个入口。宽度模式对所有内置 tab 与插件 surface 统一生效，插件面板不需要自己处理。
+
+**从工具卡 / 消息渲染器 / 其它组件打开 sidebar**：浏览器侧 `host.ui.openSidebar(target, payload?)` 可打开一个 `chat.sidebar.right` surface（**支持跨插件**）：
+- `target`：surfaceId 字符串 = 当前插件自己的 surface；`{ key, surfaceId }` / `{ pluginId, surfaceId }` = 跨插件定位（目标 surface 必须在当前会话已注册/可用：目标插件在 `config.plugins` 中，或 surface 声明 `activation:'always'`）
+- `payload`：普通 JSON / 内存对象，经面板 `host.sidebar.payload` 原样传入（不要传 DOM/函数）；rail 图标打开时 payload 为 `undefined`
+- 同一 surface 再次 `openSidebar` 递增 `activationKey`（面板重挂，可按 payload 重新定位）；用户点 rail 打开时没有 payload
+- 返回值 `Promise<{ ok, reason?, message? }>`：`reason` ∈ `invalid_target | no_chat_view | surface_not_found | unhandled`；失败时调用方可以忽略，**平台会自动显示一条 info 弱提示**（不依赖插件自己处理）
+- 仅会话页（`ChatView`）有效；管理页等无侧栏上下文返回 `no_chat_view`（`host.ui` 对象在所有浏览器挂载点都存在；`host.sidebar` 只在 sidebar 面板挂载点注入）
+示例：A 插件工具卡 → `host.ui.openSidebar({ key:'preview', surfaceId:'preview.rail' }, { temporary:true, path, title })` → 预览面板从 `host.sidebar.payload` 打开临时预览（不写入持久列表）。
 
 **插件 UI 图标引用（`PluginIconRef`）**：所有带 `icon` 字段的插件 UI（`surface.icon`、`ui.page` / `ui.directory` 的 `icon`、`ToolbarActionDefinition.icon` 与 `menu.items[].icon`、以及 `slot.icon`）统一支持两种写法：
 ① 平台 `AppIcon` 已知图标名（如 `templates`、`tools`、`sessions`、`bell`、`settings`，以 `AppIcon.vue` / `KNOWN_RAIL_ICONS` 为准）；
@@ -395,7 +403,7 @@ for (const s of mine) {
 | `events`（出口） | `emit(name, data)` —— 仅 worker 侧可用；server 侧调用只记 warn |
 | `dataDir` | 插件私有可写目录绝对路径（`plugin-data/<id>`，已创建）；状态文件放这里，不要写 `dir` |
 | 注册面 `ui` / `http` / `methods` | `ui.page` / `slot` / `headerAction` / `toolCard`；`http.route`；`methods.handle`（反向方法）；旧写法 `global.*` / `session.*` 仍可用 |
-| `ui`（浏览器侧，仅 `PluginWebHost`） | `navigate(path)` · `toast` · `sheet`；浏览器 host 另有 `data.subscribe`（仅下行，无 emit）、`api.get/post/put/del/blob`、`theme.get/subscribe`、`log`、toolCard 专属 `call/subscribe/shell`、messageRenderer 专属 `snapshot` |
+| `ui`（浏览器侧，`PluginWebHost`，所有挂载点通用） | `navigate(path)` · `toast` · `sheet` · `openSidebar(target, payload?)`（跨插件；仅会话页有效；返回 `Promise<{ok,reason?,message?}>`，失败平台自动弱提示）；浏览器 host 另有 `data.subscribe`（仅下行，无 emit）、`api.get/post/put/del/blob`、`theme.get/subscribe`、`log`、`sidebar`（仅 sidebar 面板上下文 `surfaceId/payload/activationKey`）、toolCard 专属 `call/subscribe/shell`、messageRenderer 专属 `snapshot` |
 
 **Worker / extension bridge 的方法**
 

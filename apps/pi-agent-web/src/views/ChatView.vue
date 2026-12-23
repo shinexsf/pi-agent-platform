@@ -16,7 +16,7 @@ import PluginIcon from '../components/ui/PluginIcon.vue'
 import SlotHost from '../components/plugin/SlotHost.vue'
 import ToolbarActionButton from '../components/plugin/ToolbarActionButton.vue'
 import ToolbarCustomItem from '../components/plugin/ToolbarCustomItem.vue'
-import { listSidebarSurfaces, listSessionHeaderActions } from '../plugins/host'
+import { listSidebarSurfaces, listSessionHeaderActions, showToast as showHostToast } from '../plugins/host'
 import {
   closeHeaderPanel,
   executeToolbarAction,
@@ -27,6 +27,9 @@ import {
 } from '../plugins/headerActions'
 import { refreshToolCardRules } from '../components/chat/tool-blocks/pluginToolCards'
 import { refreshMessageRendererRules } from '../plugins/messageRenderers'
+import type { OpenSidebarResult, PluginSidebarSurfaceContext } from '@shinexsf/pi-plugin-types/web'
+import { onSidebarOpenRequest, type SidebarOpenRequest } from '../plugins/sidebarNavigation'
+import { onFilePreviewRequest, type FilePreviewRequest, type FilePreviewResult } from '../plugins/filePreview'
 import { useMediaQuery } from '../composables/useMediaQuery'
 const route = useRoute()
 const router = useRouter()
@@ -115,6 +118,8 @@ interface SidebarSurfaceItem {
 
 const builtinTab = ref<BuiltinSidebarTab | null>(null)
 const activeSurface = ref<SidebarSurfaceItem | null>(null)
+const activeSidebarContext = ref<PluginSidebarSurfaceContext | null>(null)
+let sidebarActivationSeq = 0
 const sidebarOpen = computed(() => builtinTab.value !== null || activeSurface.value !== null)
 const drawerTitle = computed(() => {
   if (activeSurface.value) return activeSurface.value.title
@@ -126,15 +131,36 @@ const SIDEBAR_DEFAULT_WIDTH = 380
 const CHAT_MIN_WIDTH = 420
 const CHAT_RAIL_WIDTH = 34
 
-const sidebarWidth = ref(SIDEBAR_DEFAULT_WIDTH)
+type SidebarWidthMode = 'default' | 'half' | 'docked' | 'full' | 'custom'
+const sidebarWidthMode = ref<SidebarWidthMode>('default')
+const manualSidebarWidth = ref(SIDEBAR_DEFAULT_WIDTH)
 const viewportWidth = ref(typeof window !== 'undefined' ? window.innerWidth : 1280)
 const maxSidebarWidth = computed(() =>
   Math.max(SIDEBAR_MIN_WIDTH, viewportWidth.value - CHAT_RAIL_WIDTH - CHAT_MIN_WIDTH),
 )
-const effectiveSidebarWidth = computed(() =>
-  Math.min(Math.max(sidebarWidth.value, SIDEBAR_MIN_WIDTH), maxSidebarWidth.value),
-)
+const effectiveSidebarWidth = computed(() => {
+  if (sidebarWidthMode.value === 'full') {
+    // 完全展开：占满除 rail 外的整行，会话区让位（点击其它模式按钮或关闭恢复）
+    return Math.max(SIDEBAR_MIN_WIDTH, viewportWidth.value - CHAT_RAIL_WIDTH)
+  }
+  if (sidebarWidthMode.value === 'docked') {
+    // 最大停靠：推到拖拽上限（会话区刚好保留最小宽度），不盖住对话区
+    return maxSidebarWidth.value
+  }
+  if (sidebarWidthMode.value === 'half') {
+    // 半屏：视口一半宽，但不超过保留会话区最小宽度的上限
+    return Math.min(Math.max(Math.round(viewportWidth.value * 0.5), SIDEBAR_MIN_WIDTH), maxSidebarWidth.value)
+  }
+  if (sidebarWidthMode.value === 'custom') {
+    return Math.min(Math.max(manualSidebarWidth.value, SIDEBAR_MIN_WIDTH), maxSidebarWidth.value)
+  }
+  return Math.min(SIDEBAR_DEFAULT_WIDTH, maxSidebarWidth.value)
+})
 const resizingSidebar = ref(false)
+
+function setSidebarWidthMode(mode: SidebarWidthMode): void {
+  sidebarWidthMode.value = mode
+}
 
 function onWindowResize(): void {
   viewportWidth.value = window.innerWidth
@@ -144,12 +170,17 @@ function startSidebarResize(e: MouseEvent) {
   e.preventDefault()
   resizingSidebar.value = true
   const startX = e.clientX
-  const startWidth = effectiveSidebarWidth.value
+  const startWidth = Math.min(effectiveSidebarWidth.value, maxSidebarWidth.value)
+  let moved = false
 
   // The sidebar is anchored to the right edge, so dragging left makes it wider.
   function onMove(ev: MouseEvent) {
     const next = startWidth + (startX - ev.clientX)
-    sidebarWidth.value = Math.min(maxSidebarWidth.value, Math.max(SIDEBAR_MIN_WIDTH, next))
+    if (!moved) {
+      moved = true
+      sidebarWidthMode.value = 'custom'
+    }
+    manualSidebarWidth.value = Math.min(maxSidebarWidth.value, Math.max(SIDEBAR_MIN_WIDTH, next))
   }
 
   function onUp() {
@@ -229,9 +260,21 @@ async function loadSidebarSurfaces() {
     if (activeSurface.value) {
       const found = sidebarSurfaces.value.find((s) => s.surfaceKey === activeSurface.value!.surfaceKey)
       activeSurface.value = found ?? null
+      if (!found) activeSidebarContext.value = null
     }
   } catch (err) {
     console.warn('[plugin] sidebar surfaces load failed', err)
+  }
+}
+
+function activateSidebarSurface(item: SidebarSurfaceItem, payload?: unknown) {
+  builtinTab.value = null
+  activeSurface.value = item
+  sidebarActivationSeq += 1
+  activeSidebarContext.value = {
+    surfaceId: item.surfaceId,
+    ...(payload !== undefined ? { payload } : {}),
+    activationKey: sidebarActivationSeq,
   }
 }
 
@@ -241,21 +284,113 @@ function toggleBuiltinSidebar(tab: BuiltinSidebarTab) {
     return
   }
   activeSurface.value = null
+  activeSidebarContext.value = null
   builtinTab.value = tab
 }
 
 function toggleSidebarSurface(item: SidebarSurfaceItem) {
   if (activeSurface.value?.surfaceKey === item.surfaceKey && !builtinTab.value) {
-    activeSurface.value = null
+    closeSidebar()
     return
   }
-  builtinTab.value = null
-  activeSurface.value = item
+  activateSidebarSurface(item)
+}
+
+async function openSidebarFromPlugin(request: SidebarOpenRequest): Promise<OpenSidebarResult> {
+  const target = request.target
+  const match = (s: SidebarSurfaceItem) => {
+    if (s.surfaceId !== target.surfaceId) return false
+    if (target.pluginId && s.pluginId !== target.pluginId) return false
+    if (target.key && s.key !== target.key) return false
+    // 字符串简写（只有 surfaceId）在 host 里已被填成调用方 pluginId
+    return true
+  }
+  let found = sidebarSurfaces.value.find(match)
+  if (!found) {
+    // surfaces 可能还在首帧加载中：拉一次再试；仍未注册（插件未启用 / 无此 surface）返回失败
+    await loadSidebarSurfaces()
+    found = sidebarSurfaces.value.find(match)
+  }
+  if (!found) {
+    const label = target.key || target.pluginId || request.pluginId
+    return {
+      ok: false,
+      reason: 'surface_not_found',
+      message: `无法打开侧边栏：找不到 ${label}/${target.surfaceId}（可能插件未启用或没有该面板）`,
+    }
+  }
+  activateSidebarSurface(found, request.payload)
+  return { ok: true }
 }
 
 function closeSidebar() {
   builtinTab.value = null
   activeSurface.value = null
+  activeSidebarContext.value = null
+}
+
+const FILE_PREVIEW_CONFIRM_BYTES = 10 * 1024 * 1024
+
+function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes)) return ''
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`
+}
+
+/** 内置 read/write/edit 卡片点击路径 → 查文件信息（>10MB 确认）→ 以临时预览打开。 */
+async function handleFilePreviewRequest(request: FilePreviewRequest): Promise<FilePreviewResult> {
+  const filePath = typeof request.path === 'string' ? request.path.trim() : ''
+  if (!filePath) {
+    const message = '无法预览：缺少文件路径'
+    showHostToast(message, 'info')
+    return { ok: false, reason: 'invalid_path', message }
+  }
+  const findSurface = () =>
+    sidebarSurfaces.value.find((s) => s.key === 'preview' && s.surfaceId === 'preview.rail')
+  let surface = findSurface()
+  if (!surface) {
+    await loadSidebarSurfaces()
+    surface = findSurface()
+  }
+  if (!surface) {
+    const message = '无法打开预览：preview 插件未安装或未启用'
+    showHostToast(message, 'info')
+    return { ok: false, reason: 'preview_unavailable', message }
+  }
+  let info: {
+    ok?: boolean
+    error?: string
+    fileName?: string
+    size?: number
+    sizeText?: string
+    title?: string
+  }
+  try {
+    const res = await fetch(`/api/p/preview/file-info?path=${encodeURIComponent(filePath)}`)
+    info = (await res.json().catch(() => ({}))) as typeof info
+    if (!res.ok || !info.ok) throw new Error(info.error || `HTTP ${res.status}`)
+  } catch (err) {
+    const message = `无法预览文件：${err instanceof Error ? err.message : String(err)}`
+    showHostToast(message, 'info')
+    return { ok: false, reason: 'file_info_failed', message }
+  }
+  const size = Number(info.size) || 0
+  if (size > FILE_PREVIEW_CONFIRM_BYTES) {
+    const sizeText = info.sizeText || formatFileSize(size)
+    const name = info.fileName || filePath
+    const ok = window.confirm(
+      `文件「${name}」大小为 ${sizeText}，超过 10 MB。\n打开预览需要从后端加载较多数据，是否继续？`,
+    )
+    if (!ok) return { ok: false, reason: 'cancelled' }
+  }
+  activateSidebarSurface(surface, {
+    temporary: true,
+    path: filePath,
+    title: request.title || info.title || '',
+  })
+  return { ok: true }
 }
 
 function closeDrawer() {
@@ -510,9 +645,13 @@ watch(
 )
 
 let uninstallPanelDismiss: (() => void) | null = null
+let uninstallSidebarOpenRequest: (() => void) | null = null
+let uninstallFilePreviewRequest: (() => void) | null = null
 
 onMounted(async () => {
   uninstallPanelDismiss = installPanelDismiss()
+  uninstallSidebarOpenRequest = onSidebarOpenRequest(openSidebarFromPlugin)
+  uninstallFilePreviewRequest = onFilePreviewRequest(handleFilePreviewRequest)
   window.addEventListener('click', onDocClick)
   window.addEventListener('resize', onWindowResize)
   window.addEventListener('pi:editor-draft', onEditorDraftEvent)
@@ -529,6 +668,10 @@ onUnmounted(() => {
   if (chatChangedTimer) clearTimeout(chatChangedTimer)
   uninstallPanelDismiss?.()
   uninstallPanelDismiss = null
+  uninstallSidebarOpenRequest?.()
+  uninstallSidebarOpenRequest = null
+  uninstallFilePreviewRequest?.()
+  uninstallFilePreviewRequest = null
   void closeHeaderPanel()
   window.removeEventListener('click', onDocClick)
   window.removeEventListener('resize', onWindowResize)
@@ -816,11 +959,71 @@ onUnmounted(() => {
         />
         <header class="drawer-head">
           <span class="drawer-title">{{ drawerTitle }}</span>
-          <button class="drawer-close" type="button" title="关闭" @click="closeSidebar">
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M18 6L6 18M6 6l12 12" />
-            </svg>
-          </button>
+          <div class="drawer-head-actions">
+            <template v-if="!isMobile">
+              <button
+                class="drawer-mode-btn"
+                :class="{ 'is-active': sidebarWidthMode === 'default' }"
+                type="button"
+                title="默认宽度"
+                aria-label="默认宽度"
+                :aria-pressed="sidebarWidthMode === 'default'"
+                @click="setSidebarWidthMode('default')"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="3" y="4" width="18" height="16" rx="2" />
+                  <path d="M15 4v16" />
+                </svg>
+              </button>
+              <button
+                class="drawer-mode-btn"
+                :class="{ 'is-active': sidebarWidthMode === 'half' }"
+                type="button"
+                title="半屏宽度"
+                aria-label="半屏宽度"
+                :aria-pressed="sidebarWidthMode === 'half'"
+                @click="setSidebarWidthMode('half')"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="3" y="4" width="18" height="16" rx="2" />
+                  <path d="M12 4v16" />
+                </svg>
+              </button>
+              <button
+                class="drawer-mode-btn"
+                :class="{ 'is-active': sidebarWidthMode === 'docked' }"
+                type="button"
+                title="最大停靠（对话最窄）"
+                aria-label="最大停靠（对话最窄）"
+                :aria-pressed="sidebarWidthMode === 'docked'"
+                @click="setSidebarWidthMode('docked')"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="3" y="4" width="18" height="16" rx="2" />
+                  <path d="M9 4v16" />
+                </svg>
+              </button>
+              <button
+                class="drawer-mode-btn"
+                :class="{ 'is-active': sidebarWidthMode === 'full' }"
+                type="button"
+                title="完全展开"
+                aria-label="完全展开"
+                :aria-pressed="sidebarWidthMode === 'full'"
+                @click="setSidebarWidthMode('full')"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M16 21h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" />
+                </svg>
+              </button>
+              <span class="drawer-head-sep" aria-hidden="true" />
+            </template>
+            <button class="drawer-close" type="button" title="关闭" aria-label="关闭" @click="closeSidebar">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M18 6L6 18M6 6l12 12" />
+              </svg>
+            </button>
+          </div>
         </header>
 
         <SessionInfoModal
@@ -896,6 +1099,7 @@ onUnmounted(() => {
             :session-id="sessionId"
             :plugin-id="activeSurface.pluginId"
             :surface-id="activeSurface.surfaceId"
+            :sidebar="activeSidebarContext ?? undefined"
           />
         </div>
       </section>
@@ -1059,24 +1263,39 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   height: 42px;
-  padding: 0 12px 0 14px;
+  padding: 0 10px 0 14px;
   border-bottom: 1px solid var(--border, #e5e7eb);
   flex-shrink: 0;
 }
 
 .drawer-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 13px;
   font-weight: 650;
   color: var(--text, #111827);
 }
 
-.drawer-close {
+.drawer-head-actions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.drawer-close,
+.drawer-mode-btn {
   display: flex;
   align-items: center;
   justify-content: center;
   width: 24px;
   height: 24px;
+  padding: 0;
   border: none;
   border-radius: 6px;
   background: transparent;
@@ -1084,8 +1303,33 @@ onUnmounted(() => {
   cursor: pointer;
 }
 
-.drawer-close:hover {
+.drawer-close:hover,
+.drawer-mode-btn:hover {
   background: var(--surface-hover, #f3f4f6);
+  color: var(--text, #111827);
+}
+
+.drawer-mode-btn.is-active {
+  background: var(--accent-soft, #e9efff);
+  color: var(--accent, #3b82f6);
+}
+
+.drawer-mode-btn svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.drawer-head-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 3px;
+  background: var(--border, #e5e7eb);
 }
 
 .drawer-body {

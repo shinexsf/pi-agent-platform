@@ -11,6 +11,7 @@ import { resolveToolBlock } from './tool-blocks'
 import PluginToolCard from './tool-blocks/PluginToolCard.vue'
 import { ruleFor } from './tool-blocks/pluginToolCards'
 import { rendererFor } from '../../plugins/messageRenderers'
+import { requestFilePreview } from '../../plugins/filePreview'
 
 const props = defineProps<{
   message: MessageDTO
@@ -171,13 +172,9 @@ watch(
   },
 )
 
-/**
- * File-path affordance inside the default tool card. The web host has no editor
- * to open files in (the IDE build renders its own card set), so this is a hook —
- * clicking a path must not throw.
- */
-function openFile(_path: string) {
-  /* ide-bridge only — see pi-agent-ide/src/components/chat */
+/** 默认工具卡的路径点击：交给平台文件预览通道（preview 插件临时预览）。 */
+function openFile(path: string) {
+  void requestFilePreview({ sessionId: props.sessionId, path })
 }
 
 /** Return the first non-empty line of a multi-line string for collapsed preview. */
