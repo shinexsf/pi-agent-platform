@@ -2,7 +2,17 @@
 
 > ⚠️ **Early Development** — 此项目仍在早期开发阶段，API、架构、数据格式均不稳定，不建议用于生产环境。可能会有 breaking changes without notice。
 
-**Server orchestrator + 插件宿主**：基于 [pi SDK](https://github.com/badlogic/pi-mono) 的通用 agent 平台。仓库根即 **platform monorepo（纯平台核心仓）**：server 通过 per-session worker pool 隔离会话，统一提供 HTTP / SSE / 静态托管；IDE / Web / IM 等客户端能力与功能模块以独立插件包接入。
+**自托管的 agent server 平台**：基于 [pi SDK](https://github.com/earendil-works/pi) 的 server orchestrator + 插件宿主。一个 server 进程统一管理多个 agent 与会话（每 session 一个独立 worker 子进程），对内提供 HTTP / SSE / 静态托管，浏览器端与 IDE 端开箱可用；平台内核保持薄，页面、面板、顶栏动作、工具卡、渠道等一切能力通过插件接入。
+
+## 核心特性
+
+- **会话隔离**：每个 session 由独立 worker 子进程承载（worker pool 复用 + 按需启停），单会话异常不拖垮 server，崩溃可回收重建。
+- **双前端**：Web SPA 由 server 同源托管在 `/web/`；IDE 端（JCEF 加载）托管在 `/ide/`。
+- **插件化一切**：插件可带 `server` / `worker` / `extension` / `web` 四个装载点（facet）；运行期由统一注册中心收拢页面、路由、槽位、顶栏动作、工具卡、反向方法、迁移、动作等贡献。
+- **会话树与 fork**：pi 会话文件本身就是树，支持切换分支与 fork，保留 `parent_session_id` 血缘。
+- **配置与模板**：agents / sessions / agent 模板、模型 provider、MCP、skills、prompts、pi 原生扩展、平台插件启用列表（`AgentConfig.plugins`）统一配置。
+- **动作契约**：一份 handler 投影到 HTTP、内部方法、service、agent 工具四种入口。
+- **纯平台包**：`@shinexsf/pi-server` 只含平台自身，不随包分发任何插件或渠道。
 
 ## 组成
 
@@ -18,8 +28,6 @@
 | [`packages/cli`](./packages/cli) | `pi-server` CLI（start / stop / status / logs / plugin） |
 | [`packages/*`](./packages) | 其余共享包：shared-types / api-types / ipc-protocol / sdk-integration |
 
-**纯平台包**：`@shinexsf/pi-server` 不随包分发任何插件或渠道。插件全部作为独立 npm 包（或 local 目录）安装到实例的插件目录，可从私有 registry 安装官方插件。
-
 ## 快速开始
 
 需要 Node.js ≥ 22.19、pnpm ≥ 11。**所有命令在仓库根执行**。
@@ -28,6 +36,7 @@
 pnpm install
 pnpm dev:server     # http://localhost:3000，dev 态 tsx 直跑源码，无需 build
 pnpm build:web      # 构建 Web SPA 到 server 托管目录（/web/）
+pnpm build:ide      # 构建 IDE SPA 到 server 托管目录（/ide/）
 ```
 
 Dev server 默认监听 `http://localhost:3000`（`apps/pi-agent-server/scripts/dev.mjs` 钉死，后端改动无自动重载，改完重启 `pnpm dev:server`）；打包实例默认端口 9006（`~/.pi/server/config.env` 的 `PORT` 可覆盖）。
@@ -38,30 +47,41 @@ Dev server 默认监听 `http://localhost:3000`（`apps/pi-agent-server/scripts/
 
 插件与平台核心解耦，身份分两层：
 
-- **包名（安装 / `config.plugins` / DTO）**：如 `@shinexsf/plugin-im`
-- **内部 key（`package.json` 的 `piServer.key`）**：如 `im`，必填，格式 `^[a-z0-9][a-z0-9-]{0,63}$`。统一用于：
+- **包名（安装 / `config.plugins` / DTO）**：如 `@scope/plugin-foo`
+- **内部 key（`package.json` 的 `piServer.key`）**：必填，格式 `^[a-z0-9][a-z0-9-]{0,63}$`。统一用于：
   - HTTP 路由前缀：`/api/p/<key>/...`、`/plugins/<key>/web/...`、`/api/plugins/<key>`
   - 内部方法前缀：`<key>.<action>` / `<key>.<method>`
   - namespace 与默认工具名前缀：`<key>__<action>`、默认 tool namespace `<key>`
 
 key 自声明、非全局唯一：装载时同 key 冲突按 registry 顺序先登记先占，后者判 `degraded`；缺失/非法 key 同样 `degraded`。
 
-### 官方插件
-
-`@shinexsf/plugin-*`（admin / architecture / hello-bundled / im / notifications / plugin-authoring / scheduler / webhook）在独立插件仓库构建并发布到私有 verdaccio；平台仓库不包含它们的源码。渠道与自用插件也在独立仓库维护。
+装载点由插件目录存在性表达（`server/ worker/ extension/ web/`，`skills/` 是数据目录）；插件顶层零副作用、注册返回 disposer；启用列表只有一个开关 `AgentConfig.plugins`。
 
 ```bash
-# 安装官方插件（落到 <pluginsDir>/local-plugins/<包名>）
-pi-server plugin install @shinexsf/plugin-im
+# 安装插件包（落到 <pluginsDir>/local-plugins/<包名>）
+pi-server plugin install <pkg>
 
-# local 插件目录登记
+# 登记本地插件目录
 pi-server plugin add /path/to/plugin
 
-# dev 实例记得把插件目录指到 .dev-data/plugins
-export PI_SERVER_PLUGINS_DIR=$PWD/.dev-data/plugins
+# 自检 / 列表 / 启停 / 热加载 / 卸载
+pi-server plugin check /path/to/plugin
+pi-server plugin list
+pi-server plugin reload
 ```
 
-插件作者契约（目录布局、facets、宿主 API、`actions`、`bus` / `services`、主题变量、`plugin check`）见 [`doc/architecture/pi-agent-server_plugins-manual.md`](./doc/architecture/pi-agent-server_plugins-manual.md)；装载/热加载/安全边界见 [`pi-agent-server_plugins-runtime.md`](./doc/architecture/pi-agent-server_plugins-runtime.md)。
+dev 实例可把插件目录指到 `.dev-data/plugins`：`export PI_SERVER_PLUGINS_DIR=$PWD/.dev-data/plugins`。
+
+插件作者契约（目录布局、facet、宿主 API、`actions`、`bus` / `services`、主题变量、`plugin check`）见 [`doc/architecture/pi-agent-server_plugins-manual.md`](./doc/architecture/pi-agent-server_plugins-manual.md)；装载/热加载/安全边界见 [`pi-agent-server_plugins-runtime.md`](./doc/architecture/pi-agent-server_plugins-runtime.md)。
+
+## CLI
+
+打包后（`pnpm pack:cli`）产出 `pi-server` 命令：
+
+```bash
+pi-server start | stop | status | logs
+pi-server plugin install <spec> | add <dir> | list | enable <id> | disable <id> | check <dir> | reload | remove <id>
+```
 
 ## 开发与验证
 
@@ -73,8 +93,6 @@ pnpm pack:cli              # 打包 @shinexsf/pi-server（内含 check-packaged 
 node scripts/check-mermaid.mjs   # doc/ 下 mermaid 代码块校验
 pnpm stop:server           # 停止 dev server（按端口精确 kill）
 ```
-
-发布、升级与容器打包态验证流程由私域运维文档 / skill 维护（不随本仓库分发）。
 
 ## 目录结构（简）
 
@@ -91,7 +109,9 @@ pi-agent-platform/
 ## 文档
 
 - 架构总入口：[`doc/architecture/README.md`](./doc/architecture/README.md)
-- 平台拆分、插件契约、打包分发详见 `doc/architecture/` 各子模块
+- 内核边界与宿主 API：[`pi-agent-server_core-sdk.md`](./doc/architecture/pi-agent-server_core-sdk.md)
+- 插件运行期 v2：[`pi-agent-server_plugins-runtime.md`](./doc/architecture/pi-agent-server_plugins-runtime.md)
+- 插件作者契约：[`pi-agent-server_plugins-manual.md`](./doc/architecture/pi-agent-server_plugins-manual.md)
 - 协作规则与开发命令：[`AGENTS.md`](./AGENTS.md)
 
 ## License
