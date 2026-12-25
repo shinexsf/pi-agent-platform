@@ -60,7 +60,7 @@
 
 | facet | 跑在哪 | 入口签名 | 能做什么 | 不能做什么 |
 |---|---|---|---|---|
-| `server` | 主进程 | `export default { init(host), dispose?() }` | 页面 / HTTP 端点 / 反向方法 / 表迁移 / UI 槽位 / 工具卡片 | 直接碰 worker / 会话 |
+| `server` | 主进程 | `export default { init(host), dispose?() }` | 页面 / HTTP 端点 / 反向方法 / 持久化（默认 `host.dataDir`；表迁移仅特殊需求）/ UI 槽位 / 工具卡片 | 直接碰 worker / 会话 |
 | `worker` | session worker | `export default { init({ bridge }) }` | 正向方法注册、`bridge.emit` 上行 | 阻塞会话启动 |
 | `extension` | worker（作为 pi extension 装载） | `export default { init(pi, { bridge }) }` | **主力形态**：注册工具 / 命令 / 钩子 | 无 `bridge` 时拿不到 `emit` |
 | `web` | 浏览器（SPA 内） | `export function mount(el, host): () => void`（必须返回 dispose） | 在自己的 `el` 里渲染任意框架、`host.data.subscribe/emit`、`host.api.get/post` | 写全局 CSS / teleport 到 `el` 外 / flush 会话 |
@@ -186,7 +186,7 @@ pi-server plugin remove <id> [--purge]  # 默认只反注册，--purge 才删目
 1. **不碰会话数据流**：插件只能读上下文、挂工具、发事件，**绝不能** flush 会话或改 `messages.jsonl` 形状
 2. **不直连 worker**：浏览器永不知道 worker 存在；唯一入口是 REST + SSE
 3. **不默认安装**：平台包 0 插件（含 IM 在内都由独立插件包提供）；所有插件一律显式 `pi-server plugin install` / `plugin add` 安装
-4. **插件不拥有数据库表**：要持久化就自己按 `id` 前缀建；平台不提供插件 schema DSL
+4. **插件默认不碰平台库**：持久化用 `host.dataDir` 自己维护数据文件；无特殊需求不要建表（确有特殊需求才 `host.db.migrate` 按 `id` 前缀建，并说明理由）
 5. **不做全局 CSS / 全局事件总线**：样式与状态都收在 `el` 与 `host` 里
 6. **槽位只按会话下发**：绕过 `GET /api/sessions/:id/plugins` 直接渲染全局插件列表，会让闸门形同虚设
 7. **kill switch 常驻**：`PI_PLUGINS=off` 时 registry 仍可读、全部插件 `status: 'disabled'`，默认清单照常工作

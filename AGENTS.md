@@ -62,7 +62,7 @@ node scripts/check-mermaid.mjs   # doc/ 下 mermaid 代码块校验
 - **内核边界**：`packages/core` 持有会话/worker-pool/插件宿主/宿主 API/事件总线/services/actions/attachments；`apps/pi-agent-server` 只做入口（HTTP/SSE/静态）；`event-projection` 独立做 UI 投影，worker 只做 pi SDK 适配；入口 → 内核严格单向
 - **插件契约**：插件身份遵循父级 AGENTS 的 `piServer.key` 约定；装载点由目录存在性表达（`server/ worker/ extension/ web/`），`skills/` 是数据目录；`AgentConfig.plugins` 是启用列表（`[]` = 一个都不注入）；插件顶层零副作用、注册返回 disposer
 - **日志统一 pino**：server 用 `apps/pi-agent-server/src/logger.ts` 的 `childLogger('<module>')`，worker 用 `workers/session-worker/src/logger.ts`（stderr tee 进主日志）；不要用 `console.*`（只留给第三方 SDK / 启动横幅）
-- **DB 表结构变更**：只改初始建表（drizzle schema + `initDb`），不写迁移逻辑；插件自建表由 `host.db.migrate` 管理
+- **DB 表结构变更**：只改初始建表（drizzle schema + `initDb`），不写迁移逻辑；**插件默认自管数据（`host.dataDir`），不要在平台库建表**；确有特殊需求才用 `host.db.migrate` 建带前缀表（README 说明理由）
 - **CLI 打包 + 双模式启动**：`PI_SERVER_CLI=1` marker 注入绝对路径，dev 用相对路径 fallback；发布使用 `@shinexsf/pi-server` + `@shinexsf/pi-plugin-types` 同版本锁步（契约包先发）
 - **前端同源托管**：插件 `web/**` 必须是原生 ESM（无裸说明符 / 无 Node 内建 / 非 CJS）
 - 更详细的架构与不变量见 [`doc/architecture/`](doc/architecture/README.md)（含 `pi-agent-server_invariants.md` / `plugins-runtime` / `plugins-manual` / `packaging`）

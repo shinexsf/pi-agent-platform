@@ -143,8 +143,11 @@ export default {
     // R3 反向方法：worker → 你（完整名 <你的 key>.<name> 由宿主拼）
     host.methods.handle('sendFile', async ({ filePath }) => { /* ... */ });
 
-    // R4 表迁移（幂等；平台记台账，卸载时提示"留下的表"）
-    host.db.migrate('my_notes', 'CREATE TABLE IF NOT EXISTS my_notes (id TEXT PRIMARY KEY, body TEXT)');
+    // 持久化：默认写插件自己的 dataDir（自己维护数据文件，**不要往平台库建表**）
+    //   fs.writeFileSync(path.join(host.dataDir, 'notes.json'), JSON.stringify(notes))
+    //
+    // R4 表迁移（仅特殊需求：事务/联合查询/大量结构化查询等；幂等；平台记台账，卸载时提示"留下的表"）
+    // host.db.migrate('my_notes', 'CREATE TABLE IF NOT EXISTS my_notes (id TEXT PRIMARY KEY, body TEXT)');
   },
 
   // 可选：平台不等待、不重试、不校验结果。定时器 / 长连接自己清。
@@ -394,14 +397,14 @@ for (const s of mine) {
 |---|---|
 | `sessions` | `call` · `get` · `list` · `status` · `hasRow` · `subscribe` · **`ensure`** · **`systemEvent`** · 管理：`detail` · `find` · `update` · `restart` · **树与 fork：`tree` · `navigate` · `fork`** |
 | `agents` | `list` · `get` · `update(id, patch)` |
-| `db` | `migrate(name, ddl)` · `query(sql, params?)`（读写都开放，走审计日志） |
+| `db` | `migrate(name, ddl)` · `query(sql, params?)`（读写都开放，走审计日志）。**默认不要用它建表/存插件数据：优先 `host.dataDir` 自管；确有特殊需求才 `migrate` 建带前缀表（README 写明理由）** |
 | `lifecycle` | `onSessionCreated(fn)` · `onSessionDisposed(fn)` · `runtime()`（运行态快照，**纯数据不是句柄**） |
 | `bus` | `declare(topic, { declaredBy })` · `publish` · `publishAndWait` · `subscribe` · `topics()` —— 插件间广播（0..n、无业务返回值），前缀必须是本插件 key |
 | `services` | `provide(name, fn)` · `call(name, payload)` · `list()` · `namespaces()` —— 插件间定向调用（恰好 1 个提供者、返回业务数据、错误外抛、无会话上下文） |
 | `actions` | `define({ '<action>': { params, handler, reverse?, scope?, service?, tool?, http? } })` —— 一份 handler，四个投影（见 §3.0） |
 | `attachments` | `upload({sessionId, bytes, mimeType, filename?})` · `resolvePath(sessionId, name)` —— 附件存取，不给 store 句柄 |
 | `events`（出口） | `emit(name, data)` —— 仅 worker 侧可用；server 侧调用只记 warn |
-| `dataDir` | 插件私有可写目录绝对路径（`plugin-data/<id>`，已创建）；状态文件放这里，不要写 `dir` |
+| `dataDir` | 插件私有可写目录绝对路径（`plugin-data/<id>`，已创建）；**插件数据的默认去处**（状态/台账/缓存都放这里，自己维护文件）；不要写 `dir`；无特殊需求不要在平台库建表 |
 | 注册面 `ui` / `http` / `methods` | `ui.page` / `slot` / `headerAction` / `toolCard`；`http.route`；`methods.handle`（反向方法）；旧写法 `global.*` / `session.*` 仍可用 |
 | `ui`（浏览器侧，`PluginWebHost`，所有挂载点通用） | `navigate(path)` · `toast` · `sheet` · `openSidebar(target, payload?)`（跨插件；仅会话页有效；返回 `Promise<{ok,reason?,message?}>`，失败平台自动弱提示）；浏览器 host 另有 `data.subscribe`（仅下行，无 emit）、`api.get/post/put/del/blob`、`theme.get/subscribe`、`log`、`sidebar`（仅 sidebar 面板上下文 `surfaceId/payload/activationKey`）、toolCard 专属 `call/subscribe/shell`、messageRenderer 专属 `snapshot` |
 
@@ -418,7 +421,7 @@ for (const s of mine) {
 - `sessions.call` 是唯一调用口：`prompt` / `abort` 这类平台方法与插件正向方法形状相同；**`sessionId` 永远由你给**（平台不提供"选会话"）
 - `sessions.ensure` 是"取一个可用会话"（新建 / 懒恢复 / 目标无效抛错），`sessions.systemEvent` 是"把一条非用户消息交给会话"（信封由**内核**拼，你不要自己拼 `<system-event>`）
 - `sessions.tree` / `navigate` / `fork` 与 HTTP 路由**同一份实现**，失败语义一致：`navigate` 在流式中抛错、`fork` 在"分叉点之前没有对话"时抛错。三者都跨 worker（leaf 只在 pi 内存里）与 DB（fork 建行 + 血缘 + 附件），**不要自己拼**
-- 除 `db.migrate` 建表之外，别碰平台表
+- **持久化默认用 `host.dataDir`（自管插件数据文件），无特殊需求不要在平台库建表**；只有确有特殊需求（事务/联合查询/大量结构化查询等）才用 `host.db.migrate` 建带插件前缀的表（并在 README 说明理由）；除 `db.migrate` 建表之外，别碰平台表
 - **工具与 skill 不需要"注册到某个 agent"**：插件对该会话生效，它们就自动注入；插件的 `server` / `web` facet 是全局的，不受 agent 开关影响；`worker` / `extension` facet、skills、动作 `tool` 面受 `AgentConfig.plugins` 控制
 
 ## 3.0 一份 handler，几个暴露面（`actions`）
@@ -468,7 +471,7 @@ host.actions.define({
 - 优先 `actions.define({ tool })`：server 已知、需要工具 / 反向 / service / HTTP 多面复用、执行依赖主进程 DB / 其他插件 / 会话信息。
 - 放 worker/extension facet：纯 worker-local 逻辑、pi 原生工具/命令/钩子、多模态结果、插件自己的长生命周期资源。
 - 不适合 action 的场景：需要 GET / `:param` / `*` / SSE / 二进制等复杂 HTTP（用 `host.http.route`）、需要广播/事件/生命周期（用 `host.bus` / `host.lifecycle`）、按会话动态能力、纯内部函数。
-- worker/extension facet 只有 bridge：需要 server 能力或写 `dataDir` 时，由 server facet 注册反向方法 / action，worker 侧 `bridge.call('<key>.<method>', [...])`；跨 reload 状态放 `dataDir` / DB / `sessions`，handler 幂等。
+- worker/extension facet 只有 bridge：需要 server 能力或写 `dataDir` 时，由 server facet 注册反向方法 / action，worker 侧 `bridge.call('<key>.<method>', [...])`；跨 reload 状态放 `dataDir`（默认）/ `sessions`（特殊需求才 DB），handler 幂等。
 
 ## 3.0.1 要广播还是要调用（`bus` vs `services`）
 

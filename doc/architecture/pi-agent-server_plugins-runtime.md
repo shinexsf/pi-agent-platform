@@ -92,7 +92,7 @@ flowchart LR
 | R1 | server | 页面（**菜单 + 路由一次注册**） | `host.ui.page({ path, label, icon, component })`（`icon?: PluginIconRef`） |
 | R2 | server | HTTP 路由（段级模式） | `host.http.route({ method, path, handler })` |
 | R3 | server | 反向方法（worker → master） | `host.methods.handle(name, fn)` |
-| R4 | server | 表迁移 | `host.db.migrate(name, ddl)` |
+| R4 | server | 表迁移（**特殊需求才用**；默认用 `host.dataDir` 自管数据） | `host.db.migrate(name, ddl)` |
 | R5 | worker | 正向方法（master/浏览器 → 本插件） | `bridge.registerMethod(name, fn)`（worker facet 入参**只有** `{ bridge, log }`；`host.methods.handle` 是 server facet 的写法） |
 | R6 | pi 扩展 | 工具 | `pi.registerTool(def)`（extension facet 入参**只有** `(pi, { bridge })`） |
 | R7 | pi 扩展 | 命令 | `pi.registerCommand(...)` |
@@ -200,7 +200,7 @@ interface ToolbarActionDefinition {
 |---|---|---|
 | `sessions` | `call` / `get` / `list` / `status` / `hasRow` / `subscribe` / **`ensure`** / **`systemEvent`** | **`call` 是唯一调用口**：平台方法 `prompt` / `abort` 与插件正向方法同一形状。`sessionId` 永远由调用方给（宿主不提供"选会话"）。`ensure` 是"取/建一个可用会话"，`systemEvent` 是"把非用户消息（信封）交给它" |
 | `agents` | `list` / `get` / `update` | 插件维护自己的配置块 |
-| `db` | `migrate` / `query` | 读写都开放；每次 query 进审计日志 |
+| `db` | `migrate` / `query` | 读写都开放；每次 query 进审计日志。**默认不用它存插件数据/建表；优先 `host.dataDir` 自管文件，特殊需求才 `migrate` 带前缀表** |
 | `lifecycle` | `onSessionCreated` / `onSessionDisposed` / **`runtime()`** | 会话生命周期钩子 + 只读运行态快照（版本/uptime/端口/池统计；**数据不是句柄**） |
 | `bus` | **`declare`** / `publish` / **`publishAndWait`** / `subscribe` / **`topics`** | **插件间广播**（0..n）：topic 必须先声明，owner 双向受控，发布方拿到送达/处理状态。**handler 返回值一律丢弃** —— 要业务数据请用 `services` |
 | `services` | **`provide`** / `call` / **`list`** | **插件间定向调用**（恰好 1 个提供者）：返回业务数据、错误外抛、无会话上下文。与面 worker 的 `host.methods`（带 `sessionId`、私有）**是两套独立机制** |
@@ -212,7 +212,7 @@ interface ToolbarActionDefinition {
 
 **`bus` 与 `events` 不要混**：`bus` 是"发给别的插件"，`events` 是"发给浏览器"。命名冲突过一次（原先想直接复用 `events`），最后按方向拆开。
 
-会话面与 agent 面一律返回 `Promise`（宿主机将来可能跨进程），`db` 面保持同步（DB 本来就是本进程的资源）。**除 `db.migrate`（内核 `initDb` 只建内核对象的表）之外，插件自己的表都要自己建。**
+会话面与 agent 面一律返回 `Promise`（宿主机将来可能跨进程），`db` 面保持同步（DB 本来就是本进程的资源）。**插件数据默认自己维护：写在 `host.dataDir`（自管文件），无特殊需求不要在平台库建表。确有特殊需求（事务/联合查询/大量结构化查询等）才用 `db.migrate` 建带插件前缀的表（内核 `initDb` 只建内核对象的表）。**
 
 ## 发布方与订阅方互不相识（广播：`bus`）
 
@@ -390,7 +390,7 @@ pi-server plugin reload     # POST /api/extensions/reload
 
 版本 / 描述 / key / facet 声明一律从 `package.json`（`piServer.key` / 目录）推导 —— 记在台账里就会过期。旧版 `removed` 墓碑字段读入时丢弃。
 
-**卸载保留数据**：`plugin remove` 读 `plugin_migrations` 台账（`db.migrate` 时记 `(plugin_id, name)`），列出"留下的表"，**平台不自动删表**（不可逆且可能含真实数据）。
+**卸载保留数据**：`plugin remove` 读 `plugin_migrations` 台账（`db.migrate` 时记 `(plugin_id, name)`），列出"留下的表"，**平台不自动删表**（不可逆且可能含真实数据）。默认走 `host.dataDir` 的插件不涉及平台表（数据留在 plugin-data/<id>，由用户/插件自行清理）。
 
 **内部 key 冲突**：`piServer.key` 自声明、不保证全局唯一；`loadPlugins` 按 registry 顺序先登记先占，后声明同 key 的插件判 `degraded`（`reason` 写明冲突 owner，`keyConflictOwner` 记胜出者 id），`findPluginByKey` / `pluginKeyMap` 只认胜出者；`plugin add` 发现冲突只 warn。缺失或非法 key（`^[a-z0-9][a-z0-9-]{0,63}$`）同样 `degraded`。
 
@@ -449,7 +449,7 @@ pnpm pack:cli           # 含 check-packaged：纯平台包（无随包插件/�
 
 - **worker / extension 只有 bridge**：worker `init({ bridge, log })`、extension `init(pi, { bridge })`；8 个能力面 + `events` 出口 + `dataDir` 只在 server facet / web register 的 host 提供。worker 需要 server 能力或写 `dataDir` 一律 `bridge.call('<key>.<method>', ...)` 反调 server facet 的 handler。
 - **注册时机**：所有注册只发生在 `init()` / `register()`，不做运行期动态注册；模块顶层零副作用。`registrationCount()` 断言已作废。
-- **反代状态**：跨 reload 的状态放 `host.dataDir` / DB / `sessions`；反向 handler 幂等、可从外部状态重建。插件 reload/disable 视为 server facet 重启（内存状态清空）；已运行 worker 保持旧快照直到下次 spawn，期间反向调用可能 `unknown method`，worker 侧当作可恢复错误处理（或下次重试）。
+- **反代状态**：跨 reload 的状态放 `host.dataDir`（默认）/ `sessions`（特殊需求才 DB）；反向 handler 幂等、可从外部状态重建。插件 reload/disable 视为 server facet 重启（内存状态清空）；已运行 worker 保持旧快照直到下次 spawn，期间反向调用可能 `unknown method`，worker 侧当作可恢复错误处理（或下次重试）。
 - **describe 定位**：worker/extension 可选 `describe()` 只做静态声明与展示，无副作用、不依赖 pi/bridge、返回可 JSON 序列化对象；与 init 共用声明常量；不参与装载决策、不替代真实注册。
 - **动作优先**：适合多面复用的业务逻辑优先 `actions.define({ tool })`（server 已知、自动四投影）；纯 worker/pi 原生能力（worker-local 逻辑、pi 钩子、多模态结果）才放 worker/extension facet；不适合 action 的场景包括 GET/:param/SSE/二进制等复杂 HTTP、bus/事件/生命周期、长生命周期资源、按会话动态能力、纯内部函数。
 - **scope 查询分离**：全局查询只返回 global scope；会话查询只返回 session scope 并按会话启用插件过滤。
