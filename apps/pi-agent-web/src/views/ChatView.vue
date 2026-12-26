@@ -2,7 +2,6 @@
 import { onMounted, onUnmounted, ref, computed, nextTick, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useSSE } from '../composables/useSSE'
-import { useTheme } from '../composables/useTheme'
 import { useAttachments } from '../composables/useAttachments'
 import MessageList from '../components/chat/MessageList.vue'
 import InputBox from '../components/chat/InputBox.vue'
@@ -47,9 +46,6 @@ const titleInputRef = ref<HTMLInputElement | null>(null)
 
 // SSE + context (commands + models + session) + history + steer
 const sse = useSSE({ sessionId: sessionId.value })
-
-// Colour theme (header toggle; palette lives in style.css)
-const { theme, toggle: toggleTheme } = useTheme()
 
 /**
  * Authoritative "a turn is running" for the chat UI (change: session-streaming-runtime).
@@ -437,6 +433,30 @@ const displayTitle = computed(() => {
   return sessionTitle.value || `Session ${sessionId.value.slice(0, 8)}`
 })
 
+// 标题下方副信息：agent 名 · 当前模型供应商 · 当前思考等级（移动端顶栏折叠后也能看到）
+const currentModelProvider = computed(() => {
+  const cur = sse.contextCache.value?.currentModel
+  if (!cur) return ''
+  return cur.provider || cur.modelId || ''
+})
+const currentThinkingLevel = computed(() => sse.contextCache.value?.currentThinkingLevel ?? '')
+const titleSubline = computed(() =>
+  [agentName.value, currentModelProvider.value, currentThinkingLevel.value]
+    .filter((part) => Boolean(part))
+    .join(' · '),
+)
+const titleSublineTitle = computed(() => {
+  const ctx = sse.contextCache.value
+  const cur = ctx?.currentModel
+  const found = cur
+    ? (ctx?.models ?? []).find((m) => m.provider === cur.provider && m.modelId === cur.modelId)
+    : undefined
+  const modelLabel = cur
+    ? `${found?.displayName || cur.modelId}${found?.provider || cur.provider ? ` / ${found?.provider || cur.provider}` : ''}`
+    : ''
+  return [agentName.value, modelLabel, currentThinkingLevel.value].filter(Boolean).join(' · ')
+})
+
 // 加载session和agent信息
 async function loadSessionInfo() {
   try {
@@ -704,8 +724,8 @@ onUnmounted(() => {
               @keydown.enter="saveTitle"
               @keydown.escape="cancelEditTitle"
             />
-            <!-- Agent 名称：小字放在标题下方，不占横向空间 -->
-            <span v-if="agentName" class="agent-name">{{ agentName }}</span>
+            <!-- 副信息：Agent 名称 · 模型供应商 · 思考等级（小字放在标题下方，不占横向空间） -->
+            <span v-if="titleSubline" class="agent-name" :title="titleSublineTitle">{{ titleSubline }}</span>
           </div>
         </div>
 
@@ -714,7 +734,6 @@ onUnmounted(() => {
           <div v-if="!isMobile" class="header-tools">
             <ModelSelector :session-id="sessionId" @select="onSelectModel" />
             <ThinkingSelector :session-id="sessionId" @select="onSelectThinking" />
-            <ContextUsage :session-id="sessionId" />
           </div>
 
           <!-- 会话顶栏插件动作（Phase 2）：桌面全部 inline；紧凑端仅 compact:'inline'（最多 1 个），其余进 ⋯ -->
@@ -730,39 +749,8 @@ onUnmounted(() => {
             />
           </template>
 
-          <!-- 主题切换：亮 / 暗（存 localStorage，首次跟系统） -->
-          <button
-            class="theme-btn"
-            type="button"
-            :title="theme === 'dark' ? '切换到亮色主题' : '切换到暗色主题'"
-            @click="toggleTheme"
-          >
-            <svg
-              v-if="theme === 'dark'"
-              viewBox="0 0 24 24"
-              width="16"
-              height="16"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.8"
-              stroke-linecap="round"
-            >
-              <circle cx="12" cy="12" r="4.2" />
-              <path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6L17 7M7 17l-1.4 1.4" />
-            </svg>
-            <svg
-              v-else
-              viewBox="0 0 24 24"
-              width="16"
-              height="16"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.8"
-              stroke-linecap="round"
-            >
-              <path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z" />
-            </svg>
-          </button>
+          <!-- 上下文占用：从折叠区挪出，常驻顶栏（原主题切换按钮位置；主题切换已移到抽屉/其它入口） -->
+          <ContextUsage :session-id="sessionId" />
           <!-- 连接状态 -->
           <span :class="['status-dot', sse.connected.value ? 'connected' : 'disconnected']"></span>
           <!-- 会话动作菜单（⋯）：平台动作 + 移动端内置控件 -->
@@ -790,10 +778,6 @@ onUnmounted(() => {
                   <div class="header-menu-control-row">
                     <span class="header-menu-label">思考</span>
                     <ThinkingSelector :session-id="sessionId" @select="onSelectThinking" />
-                  </div>
-                  <div class="header-menu-control-row">
-                    <span class="header-menu-label">上下文</span>
-                    <ContextUsage :session-id="sessionId" />
                   </div>
                 </div>
                 <div class="header-menu-sep" />
@@ -1556,25 +1540,6 @@ onUnmounted(() => {
 }
 
 .close-btn:hover {
-  background: var(--surface-hover);
-  color: var(--text);
-}
-
-.theme-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-secondary);
-  cursor: pointer;
-  transition: background 0.15s, color 0.15s;
-}
-
-.theme-btn:hover {
   background: var(--surface-hover);
   color: var(--text);
 }
