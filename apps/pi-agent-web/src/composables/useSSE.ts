@@ -63,6 +63,18 @@ export interface RetryStatus {
   errorMessage?: string
 }
 
+/** Projected `compaction_end` SSE payload (only fields pi actually reported). */
+export interface CompactionEndPayload {
+  reason?: string
+  aborted?: boolean
+  errorMessage?: string
+  tokensBefore?: number
+  tokensAfter?: number
+  summary?: string
+  usage?: unknown
+  details?: unknown
+}
+
 // ── Module-level singletons (shared across all useSSE() instances) ──
 // Required because multiple components (InputBox / SlashCommandMenu / ModelSelector /
 // ThinkingSelector) need to subscribe to the same context independently. Each
@@ -71,6 +83,35 @@ const contextCache = ref<SessionContextDTO | null>(null)
 
 /** Page size for `GET /:id/messages` (server clamps to 200). */
 const HISTORY_PAGE_SIZE = 50
+
+// ── Cross-component / cross-tab session title updates ─────────────────────
+// ChatView receives `session_info_changed` over SSE; SessionsListView (which
+// has no per-session SSE stream) listens to this channel + window event.
+const TITLE_CHANNEL_NAME = 'pi-session-title'
+let titleBroadcastChannel: BroadcastChannel | null = null
+
+export interface SessionTitleUpdate {
+  sessionId: string
+  title: string | null
+}
+
+/** Broadcast a session title change to other tabs / the sessions list view. */
+export function publishSessionTitle(sessionId: string, title: string | null): void {
+  const detail: SessionTitleUpdate = { sessionId, title }
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      if (!titleBroadcastChannel) titleBroadcastChannel = new BroadcastChannel(TITLE_CHANNEL_NAME)
+      titleBroadcastChannel.postMessage(detail)
+    }
+  } catch { /* BroadcastChannel may be unavailable (JCEF/older embedders) */ }
+  try {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent<SessionTitleUpdate>('pi:session-title-changed', { detail }))
+    }
+  } catch { /* ignore */ }
+}
+
+const CONTEXT_USAGE_REFRESH_MIN_INTERVAL_MS = 2000
 
 const contextHandlers = new Map<ContextField, (value: any, ctx: SessionContextDTO) => void>()
 
@@ -91,6 +132,13 @@ export function useSSE(options: UseSSEOptions) {
   // ── Steer mode (per D8 / C2: only 'steer'; no follow-up) ──
   const steeringQueue = ref<string[]>([])
   const streamingBehavior = ref<'steer'>('steer')
+
+  // ── Session title (live, from `session_info_changed`) ──
+  // null = no live frame seen yet (ChatView falls back to its initial GET).
+  const sessionTitle = ref<string | null>(null)
+
+  // ── Slash command execution state (`/compact` spinner / input busy) ──
+  const runningCommand = ref<{ id: string | null; name: string; args: string; startedAt: number } | null>(null)
 
   /**
    * Authoritative run state (change: session-streaming-runtime). Fed by
@@ -162,6 +210,20 @@ export function useSSE(options: UseSSEOptions) {
   let liveDeltaSeq = 0
   /** 新 assistant 消息开始时发现上一步 toolCall 仍未完成时的补偿 resync 定时器。 */
   let unresolvedToolResyncTimer: ReturnType<typeof setTimeout> | null = null
+
+  // ── Throttled context-usage refresh ──
+  // Long runs used to update context usage only on `agent_end`; refresh on
+  // message/tool/compaction/command boundaries but cap the request rate.
+  let contextUsageRefreshTimer: ReturnType<typeof setTimeout> | null = null
+  let contextUsageRefreshLastAt = 0
+  let contextUsageRefreshInFlight = false
+  let contextUsageRefreshPending = false
+  onScopeDispose(() => {
+    if (contextUsageRefreshTimer !== null) {
+      clearTimeout(contextUsageRefreshTimer)
+      contextUsageRefreshTimer = null
+    }
+  })
 
   // ── Tool result 缓存（toolCallId → 最终结果） ──
   // tool_result / toolResult message_end 到达时先写这里，再回填到消息的 toolCall。
@@ -744,6 +806,64 @@ export function useSSE(options: UseSSEOptions) {
       sending.value = false
       clearRetryStatus()
       clearAllStreaming()
+      scheduleContextUsageRefresh()
+    })
+
+    // 会话标题变化（server 投影的最小载荷 `{ name }`）。
+    eventSource.addEventListener('session_info_changed', (e) => {
+      try {
+        const data = JSON.parse((e as MessageEvent).data) as { name?: string | null }
+        const title = typeof data.name === 'string' ? data.name.trim() : ''
+        sessionTitle.value = title || null
+        // Keep the shared context cache's session row in sync for consumers.
+        if (contextCache.value?.session) {
+          contextCache.value = {
+            ...contextCache.value,
+            session: { ...contextCache.value.session, title: title || undefined },
+          }
+        }
+        publishSessionTitle(options.sessionId, title || null)
+      } catch (err) {
+        console.warn('[SSE] failed to parse session_info_changed:', err)
+      }
+    })
+
+    // 上下文压缩（pi 原生 compaction_start / compaction_end）。
+    eventSource.addEventListener('compaction_start', (e) => {
+      try {
+        const data = JSON.parse((e as MessageEvent).data) as { reason?: string; tokensBefore?: number }
+        // 手动 /compact 由命令气泡显示运行态；自动压缩（threshold/overflow）没有
+        // 命令气泡，这里补一个临时 pending 卡片，compaction_end 时替换为结果卡。
+        if (runningCommand.value?.name.toLowerCase() !== 'compact') {
+          messages.value = messages.value.filter((m) => m.id !== 'compaction-pending')
+          messages.value.push({
+            id: 'compaction-pending',
+            role: 'custom' as any,
+            customType: 'compaction_pending',
+            content: '正在压缩上下文…',
+            details: { source: 'live', ...(data.reason ? { reason: data.reason } : {}) },
+            timestamp: Date.now(),
+          } as any)
+        }
+      } catch (err) {
+        console.warn('[SSE] failed to parse compaction_start:', err)
+      }
+    })
+
+    eventSource.addEventListener('compaction_end', (e) => {
+      try {
+        const data = JSON.parse((e as MessageEvent).data) as CompactionEndPayload
+        removePendingCompactionCard()
+        scheduleContextUsageRefresh(true)
+        const hasResult = typeof data.summary === 'string' || typeof data.tokensBefore === 'number' || typeof data.tokensAfter === 'number'
+        if (hasResult) {
+          appendCompactionCard(data, 'live')
+        } else if (data.errorMessage && runningCommand.value?.name.toLowerCase() !== 'compact') {
+          insertError({ source: 'sse_event', message: `上下文压缩失败：${data.errorMessage}` })
+        }
+      } catch (err) {
+        console.warn('[SSE] failed to parse compaction_end:', err)
+      }
     })
 
     eventSource.addEventListener('session_disposed', () => {
@@ -802,6 +922,7 @@ export function useSSE(options: UseSSEOptions) {
             fetchUserMessageAttachments(msg)
           }
         }
+        scheduleContextUsageRefresh()
       } catch (err) {
         console.error('[SSE] failed to parse message_end:', err)
       }
@@ -845,6 +966,7 @@ export function useSSE(options: UseSSEOptions) {
           durationMs: typeof incoming.durationMs === 'number' ? incoming.durationMs : undefined,
           endedAt: Date.now(),
         })
+        scheduleContextUsageRefresh()
       } catch (err) {
         console.error('[SSE] failed to parse tool_result:', err)
       }
@@ -854,6 +976,7 @@ export function useSSE(options: UseSSEOptions) {
     // args in sync (the streaming snapshot may have been partial).
     eventSource.addEventListener('tool_call', (e) => {
       try {
+        scheduleContextUsageRefresh()
         const delta = JSON.parse((e as MessageEvent).data) as MessageDeltaDTO
         const incoming = delta.toolCalls?.[0]
         if (!incoming?.id) return
@@ -876,11 +999,9 @@ export function useSSE(options: UseSSEOptions) {
       // 有工具卡片还缺最终结果（事件丢失/被快照覆盖）时，从历史补一次，
       // 避免卡片永远停在执行中。
       if (hasUnresolvedToolCalls()) void resyncNewest()
-      // Refresh context so the InputBox's context-usage ring shows the new
-      // window occupancy for this turn. Each turn is a natural refresh
-      // boundary — between turns the value is stale but not used for
-      // user-visible decisions; after each turn we re-sync from server.
-      void loadContext()
+      // Refresh context usage so the top-bar ring settles on the final value
+      // for this turn (throttled helper also updates mid-run on tool/message).
+      scheduleContextUsageRefresh()
     })
 
     eventSource.addEventListener('queue_update', (e) => {
@@ -1154,6 +1275,11 @@ export function useSSE(options: UseSSEOptions) {
    * (send / setModel / setThinkingLevel).
    */
   async function loadContext(): Promise<void> {
+    if (contextUsageRefreshTimer !== null) {
+      clearTimeout(contextUsageRefreshTimer)
+      contextUsageRefreshTimer = null
+    }
+    contextUsageRefreshLastAt = Date.now()
     try {
       const res = await fetch(`/api/sessions/${options.sessionId}/context`)
       if (!res.ok) throw new Error(`context ${res.status}`)
@@ -1167,6 +1293,105 @@ export function useSSE(options: UseSSEOptions) {
       console.warn('[SSE] loadContext failed:', err)
       insertError({ source: 'sse_connection', message: `Load context failed: ${err}` })
     }
+  }
+
+  /**
+   * Lightweight context-usage refresh (`/context?usageOnly=1`). Avoids re-fetching
+   * commands/models/system prompt on every tool/message/compaction boundary.
+   */
+  async function loadContextUsage(): Promise<void> {
+    if (contextUsageRefreshInFlight) {
+      contextUsageRefreshPending = true
+      return
+    }
+    contextUsageRefreshInFlight = true
+    contextUsageRefreshLastAt = Date.now()
+    try {
+      const res = await fetch(`/api/sessions/${options.sessionId}/context?usageOnly=1`)
+      if (!res.ok) throw new Error(`context ${res.status}`)
+      const data = (await res.json()) as Partial<SessionContextDTO>
+      if (!contextCache.value) {
+        contextUsageRefreshInFlight = false
+        await loadContext()
+        return
+      }
+      const prev = contextCache.value
+      const merged: SessionContextDTO = {
+        ...prev,
+        ...(data.session !== undefined ? { session: data.session } : {}),
+        ...(data.contextUsage !== undefined ? { contextUsage: data.contextUsage } : {}),
+        ...(data.currentModel !== undefined ? { currentModel: data.currentModel } : {}),
+        ...(data.currentThinkingLevel !== undefined ? { currentThinkingLevel: data.currentThinkingLevel } : {}),
+        ...(data.run !== undefined ? { run: data.run } : {}),
+      }
+      contextCache.value = merged
+      if (data.run) run.applyContextRun(data.run)
+      dispatchContext(merged)
+    } catch (err) {
+      console.warn('[SSE] loadContextUsage failed:', err)
+    } finally {
+      contextUsageRefreshInFlight = false
+      if (contextUsageRefreshPending) {
+        contextUsageRefreshPending = false
+        scheduleContextUsageRefresh(true)
+      }
+    }
+  }
+
+  /**
+   * Throttled usage refresh. All boundaries (tool/message/compaction/command/
+   * agent_end) share one timer and always respect the minimum interval, so a
+   * burst of events near turn end coalesces into a single request.
+   */
+  function scheduleContextUsageRefresh(_priority = false): void {
+    if (contextUsageRefreshTimer !== null) return
+    const elapsed = Date.now() - contextUsageRefreshLastAt
+    const delay = Math.max(0, CONTEXT_USAGE_REFRESH_MIN_INTERVAL_MS - elapsed)
+    contextUsageRefreshTimer = setTimeout(() => {
+      contextUsageRefreshTimer = null
+      void loadContextUsage()
+    }, delay)
+  }
+
+  // ── Compaction cards (live SSE + command response dedup) ──
+  function removePendingCompactionCard(): void {
+    if (messages.value.some((m) => m.id === 'compaction-pending')) {
+      messages.value = messages.value.filter((m) => m.id !== 'compaction-pending')
+    }
+  }
+
+  function hasCompactionCard(payload: CompactionEndPayload): boolean {
+    const summary = typeof payload.summary === 'string' ? payload.summary : ''
+    const tb = typeof payload.tokensBefore === 'number' ? payload.tokensBefore : undefined
+    return messages.value.some((m) => {
+      if (m.role !== 'custom' || m.customType !== 'compaction') return false
+      const d = (m.details ?? {}) as { tokensBefore?: number }
+      const sameSummary = (m.content ?? '') === summary
+      const sameTokens = tb === undefined || d.tokensBefore === tb
+      return sameSummary && sameTokens
+    })
+  }
+
+  function appendCompactionCard(payload: CompactionEndPayload, source: 'live' | 'command'): void {
+    if (hasCompactionCard(payload)) return
+    const contextWindow = contextCache.value?.contextUsage?.contextWindow
+    const details: Record<string, unknown> = {
+      source,
+      ...(payload.reason ? { reason: payload.reason } : {}),
+      ...(typeof payload.tokensBefore === 'number' ? { tokensBefore: payload.tokensBefore } : {}),
+      ...(typeof payload.tokensAfter === 'number' ? { tokensAfter: payload.tokensAfter } : {}),
+      ...(typeof contextWindow === 'number' && contextWindow > 0 ? { contextWindow } : {}),
+      ...(payload.usage !== undefined ? { usage: payload.usage } : {}),
+      ...(payload.details !== undefined ? { details: payload.details } : {}),
+    }
+    messages.value.push({
+      id: `compaction-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      role: 'custom' as any,
+      customType: 'compaction',
+      content: typeof payload.summary === 'string' ? payload.summary : '',
+      details,
+      timestamp: Date.now(),
+    } as any)
   }
 
   /**
@@ -1271,6 +1496,42 @@ export function useSSE(options: UseSSEOptions) {
     }
   }
 
+  /**
+   * Cancel queued (not-yet-delivered) steer messages.
+   * - `index` provided → cancel that single queue item (matched with its text so
+   *   a concurrently delivered earlier item cannot shift and cancel the wrong one).
+   * - omitted → clear all queued steering messages.
+   * Never aborts the current run; server/pi queue is authoritative.
+   */
+  async function cancelSteer(index?: number, textOverride?: string): Promise<void> {
+    const text = index !== undefined ? (textOverride ?? steeringQueue.value[index]) : undefined
+    try {
+      const res = await fetch(`/api/sessions/${options.sessionId}/steer/cancel`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(index !== undefined ? { index, text } : { all: true }),
+      })
+      const data = (await res.json().catch(() => null)) as {
+        error?: string
+        removed?: number
+        queue?: { steering?: string[]; followUp?: string[] }
+      } | null
+      if (!res.ok) {
+        insertError({ source: 'sse_event', message: `Cancel steer failed: ${data?.error ?? res.status}` })
+        return
+      }
+      const q = data?.queue
+      if (q) {
+        const steering = Array.isArray(q.steering) ? q.steering : []
+        const followUp = Array.isArray(q.followUp) ? q.followUp : []
+        steeringQueue.value = steering
+        run.setPending({ steer: steering.length, followUp: followUp.length })
+      }
+    } catch (err) {
+      insertError({ source: 'sse_event', message: `Cancel steer error: ${err}` })
+    }
+  }
+
   async function retry(userMessageText: string, agentId: string) {
     messages.value = messages.value.filter((m) => m.role !== ('error' as any))
     error.value = null
@@ -1280,6 +1541,9 @@ export function useSSE(options: UseSSEOptions) {
   // ── Slash commands (per C3) ──
 
   async function dispatchCommand(name: string, args: string) {
+    // One command at a time (prevents duplicate /compact submissions).
+    if (runningCommand.value) return
+
     // Echo the slash command as a user bubble so it shows up in the chat area.
     // Without this, the command's response (when any) appears immediately under
     // the previous agent reply with no visible separator — they look fused.
@@ -1289,16 +1553,25 @@ export function useSSE(options: UseSSEOptions) {
     //
     // 例外：skill / prompt template 命令由 worker 调 sendUserMessage，pi 会自己
     // emit 一条真实用户消息（SSE 推回来）。再本地 echo 就会出现两个用户气泡。
+    const isCompact = name.toLowerCase() === 'compact'
+    const beforeCompactionCount = messages.value.filter(
+      (m) => m.role === 'custom' && m.customType === 'compaction',
+    ).length
     const cmdSource = contextCache.value?.commands?.find((c) => c.name === name)?.source
+    let echoId: string | null = null
     if (cmdSource !== 'skill' && cmdSource !== 'prompt') {
-      const echoId = `cmd-echo-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-      messages.value.push({
+      echoId = `cmd-echo-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+      const echo: Record<string, unknown> = {
         id: echoId,
         role: 'user',
         content: args ? `/${name} ${args}` : `/${name}`,
         timestamp: Date.now(),
-      })
+      }
+      if (isCompact) echo.__commandRunning = true
+      messages.value.push(echo as any)
     }
+
+    runningCommand.value = { id: echoId, name, args, startedAt: Date.now() }
 
     try {
       const res = await fetch(`/api/sessions/${options.sessionId}/command`, {
@@ -1306,18 +1579,50 @@ export function useSSE(options: UseSSEOptions) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name, args }),
       })
-      const data = (await res.json().catch(() => null)) as { error?: string; result?: { kind: string; content?: string } | null } | null
+      const data = (await res.json().catch(() => null)) as {
+        error?: string
+        result?: {
+          kind: string
+          content?: string
+          data?: CompactionEndPayload & { kind?: string }
+        } | null
+      } | null
       if (!res.ok) {
         const msg = data?.error ?? `HTTP ${res.status}`
         insertError({ source: 'sse_event', message: `Command /${name} failed: ${msg}` })
-        return
-      }
-      const result = data?.result
-      if (result && result.kind === 'text' && result.content) {
-        insertAssistant(result.content)
+      } else {
+        const result = data?.result
+        if (isCompact) {
+          const payload = result?.data
+          const hasCompactionPayload = payload && typeof payload === 'object' && (
+            payload.kind === 'compaction'
+            || typeof payload.tokensBefore === 'number'
+            || typeof payload.summary === 'string'
+          )
+          if (hasCompactionPayload) {
+            appendCompactionCard(payload as CompactionEndPayload, 'command')
+          }
+          // Fallback when neither SSE frame nor command response carried details.
+          const afterCount = messages.value.filter(
+            (m) => m.role === 'custom' && m.customType === 'compaction',
+          ).length
+          if (afterCount === beforeCompactionCount && result?.kind === 'text' && result.content) {
+            insertAssistant(result.content)
+          }
+          scheduleContextUsageRefresh()
+        } else if (result && result.kind === 'text' && result.content) {
+          insertAssistant(result.content)
+        }
+        if (name === 'model' || name === 'think' || name === 'thinking') void loadContext()
       }
     } catch (err) {
       insertError({ source: 'sse_event', message: `Command /${name} error: ${err}` })
+    } finally {
+      runningCommand.value = null
+      if (echoId) {
+        const echo = messages.value.find((m) => m.id === echoId)
+        if (echo) (echo as any).__commandRunning = false
+      }
     }
   }
 
@@ -1380,6 +1685,8 @@ export function useSSE(options: UseSSEOptions) {
     lastMessage,
     steeringQueue,
     streamingBehavior,
+    sessionTitle,
+    runningCommand,
     contextCache,
     fileAttachmentsByMsg,
     /** Authoritative run state (see useSessionRun). */
@@ -1401,6 +1708,7 @@ export function useSSE(options: UseSSEOptions) {
     registerContextHandler,
     send,
     abort,
+    cancelSteer,
     retry,
     dispatchCommand,
     setModel,

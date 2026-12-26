@@ -99,6 +99,34 @@ export function createSessionsRouter(
   router.get('/:id/context', async (c) => {
     const id = c.req.param('id');
     const session = sessionRepo.get(id) ?? null;
+    // Lightweight refresh used by throttled usage updates: skips commands/models/
+    // systemPrompt IPC + payload; never respawns a dead worker just to read usage.
+    const usageOnly = c.req.query('usageOnly') === '1' || c.req.query('usageOnly') === 'true';
+
+    if (usageOnly) {
+      if (workerPool.has(id)) {
+        const contextUsage = await workerPool.call<{ tokens: number | null; contextWindow: number; percent: number | null } | null>(id, 'getContextUsage', []);
+        const live = sessionRegistry().get(id);
+        return c.json({
+          sessionId: id,
+          hasRow: !!session,
+          session,
+          currentModel: computeCurrentModel(session, live?.model),
+          currentThinkingLevel: computeCurrentThinkingLevel(session, live?.thinkingLevel),
+          contextUsage: contextUsage ?? null,
+          run: runStateOf(id),
+        });
+      }
+      return c.json({
+        sessionId: id,
+        hasRow: !!session,
+        session,
+        currentModel: computeCurrentModel(session, null),
+        currentThinkingLevel: computeCurrentThinkingLevel(session, null),
+        contextUsage: null,
+        run: runStateOf(id),
+      });
+    }
 
     // Case 2a: existing session row but worker dead — rebuild synchronously
     if (session && !workerPool.has(id)) {
@@ -403,6 +431,40 @@ export function createSessionsRouter(
               display: true,
               details: customEntry.details,
               ...(images ? { images } : {}),
+              timestamp: ts,
+            } as never);
+            continue;
+          }
+          // Context compaction boundary (pi JSONL `type: "compaction"`): keep it as
+          // a real record card so reopening history shows the same compaction event.
+          if (entry.type === 'compaction') {
+            const comp = entry as typeof entry & {
+              summary?: string;
+              firstKeptEntryId?: string;
+              tokensBefore?: number;
+              usage?: unknown;
+              details?: unknown;
+              fromHook?: boolean;
+            };
+            let ts = 0;
+            if (typeof entry.timestamp === 'number') ts = entry.timestamp;
+            else if (typeof entry.timestamp === 'string') {
+              const parsed = Date.parse(entry.timestamp);
+              if (!Number.isNaN(parsed)) ts = parsed;
+            }
+            messages.push({
+              id: entry.id ?? `compaction-${messages.length}`,
+              parentId: entry.parentId ?? undefined,
+              role: 'custom' as never,
+              content: typeof comp.summary === 'string' ? comp.summary : '',
+              customType: 'compaction',
+              display: true,
+              details: {
+                source: 'history',
+                ...(typeof comp.tokensBefore === 'number' ? { tokensBefore: comp.tokensBefore } : {}),
+                ...(comp.usage !== undefined ? { usage: comp.usage } : {}),
+                ...(comp.details !== undefined ? { details: comp.details } : {}),
+              },
               timestamp: ts,
             } as never);
             continue;
@@ -750,6 +812,49 @@ export function createSessionsRouter(
     return c.json({ ok: true });
   });
 
+  // POST /api/sessions/:id/steer/cancel — cancel queued (not yet delivered) steer.
+  // Body: `{ index?, text? }` for one item, or `{ all: true }` / empty body for all.
+  // Never aborts the current turn; pi's queue is authoritative and the final
+  // queue_update is broadcast so clients + pendingSteer converge.
+  router.post('/:id/steer/cancel', async (c) => {
+    const id = c.req.param('id');
+    if (!workerPool.has(id)) {
+      return c.json({ error: 'Session not active (worker not running)', code: 'session_not_active' }, 400);
+    }
+    const body = (await c.req.json().catch(() => ({}))) as { index?: unknown; text?: unknown; all?: unknown };
+    const hasTarget = typeof body.index === 'number' || typeof body.text === 'string';
+    const options = {
+      ...(body.all === true || !hasTarget ? { all: true } : {}),
+      ...(typeof body.index === 'number' ? { index: body.index } : {}),
+      ...(typeof body.text === 'string' ? { text: body.text } : {}),
+    };
+    try {
+      const result = await workerPool.call<{
+        removed: number;
+        removedText?: string;
+        queue: { steering: string[]; followUp: string[] };
+      }>(id, 'cancelSteering', [options]);
+      const queue = result?.queue ?? { steering: [], followUp: [] };
+      // Authoritative final sync (also updates Session.run.pendingSteer and any
+      // SSE subscribers) even when pi emitted transient re-queue frames.
+      sessionRegistry().track(id).deliver({
+        kind: 'event',
+        event: 'queue_update',
+        data: { steering: queue.steering, followUp: queue.followUp },
+      });
+      return c.json({
+        ok: true,
+        removed: result?.removed ?? 0,
+        ...(result?.removedText !== undefined ? { removedText: result.removedText } : {}),
+        queue,
+        run: runStateOf(id),
+      });
+    } catch (err) {
+      logger.warn({ err, sessionId: id }, 'cancel steering failed');
+      return c.json({ error: `Cancel steering failed: ${(err as Error).message}` }, 500);
+    }
+  });
+
   // POST /api/sessions/:id/archive
   router.post('/:id/archive', async (c) => {
     const id = c.req.param('id');
@@ -994,7 +1099,14 @@ export function createSessionsRouter(
       }
       if (outcome.handled) {
         if (outcome.ok) {
-          return c.json({ ok: true, result: { kind: 'text', content: outcome.text } });
+          return c.json({
+            ok: true,
+            result: {
+              kind: 'text',
+              content: outcome.text,
+              ...(outcome.data !== undefined ? { data: outcome.data } : {}),
+            },
+          });
         }
         const status = outcome.code === 'session_not_found' ? 404 : 400;
         return c.json({ error: outcome.error, code: outcome.code }, status);

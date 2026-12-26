@@ -46,7 +46,7 @@ type ResponseEnvelope<K extends 'response' | 'reverse-response'> =
 interface WorkerEvent { kind: 'event'; event: WorkerEventKind; data?: unknown }
 ```
 
-`CallRequest` 与 `ReverseCallRequest` 都是 `CallEnvelope` 的实例；`method` 在正向侧收窄为 `WorkerMethod` 联合（14 个），反向侧是普通字符串（由 master 注册表决定）。
+`CallRequest` 与 `ReverseCallRequest` 都是 `CallEnvelope` 的实例；`method` 在正向侧收窄为 `WorkerMethod` 联合（17 个），反向侧是普通字符串（由 master 注册表决定）。
 
 **为什么同形**：两个方向本来就是"一方问、一方答"的同一件事。分成两套类型必然漂移——曾经反向响应就是 `{ ok: boolean, result?, error? }` 的折叠写法，与正向的判别式联合不一致。同形之后两端的 pending / 响应处理逻辑可以共用一套心智。
 
@@ -97,9 +97,9 @@ interface WorkerEvent { kind: 'event'; event: WorkerEventKind; data?: unknown }
 - worker 就绪时发 `ready` 事件，`data.methods` 携带本侧注册表摘要（纯数据，不含 handler）。master 收到后记录"正向 N 个 / 反向 M 个"，反向表为空时告警（说明组合根的注册漏了，此后每次反向调用都会失败）
 - `GET /api/runtime/methods` 返回完整方法清单：master 的反向表 + 每个存活 worker 的正向表
 
-## 正向方法（14 个）
+## 正向方法（17 个）
 
-13 个镜像 pi `AgentSession`，1 个平台生命周期方法。
+16 个镜像 pi `AgentSession`，1 个平台生命周期方法。
 
 | 方法 | 类型 | 说明 |
 |---|---|---|
@@ -116,6 +116,9 @@ interface WorkerEvent { kind: 'event'; event: WorkerEventKind; data?: unknown }
 | `listAvailableModels` | mirror | 列可用 model |
 | `listCommands` | mirror | 列斜杠命令 |
 | `dispatchCommand` | mirror | 执行斜杠命令 |
+| `getSteeringMessages` | mirror | 读未投递的 steer/followUp 队列（`{ steering, followUp }`） |
+| `clearQueue` | mirror | 清空未投递队列（pi SDK `clearQueue()`） |
+| `cancelSteering` | mirror | 取消未投递 steer（单条 `{ index?, text? }` 或 `{ all: true }`；不清当前 turn）；worker 内串行化队列变更 |
 | `createSession` | **platform** | 创建 / 恢复 pi 会话，唯一带平台语义的正向方法 |
 
 `createSession` 是"平台预置方法"，不与镜像方法合并：它返回 `CreateSessionResult`（`piSessionPath` / 实际 model / 实际 thinkingLevel / pi 原生名字），是会话生命周期的起点，而镜像方法是会话运行期的操作。
@@ -160,7 +163,7 @@ worker → master 的宿主动作。全部登记在 master 侧注册表。
 | 生命周期 | `ready` / `agent_start` / `agent_settled` / `agent_end` |
 | 消息与工具 | `message_update` / `message_end` / `tool_call` / `tool_result` |
 | 重试与队列 | `auto_retry_start` / `auto_retry_end` / `queue_update` |
-| 平台内部与插件 | `session_info_changed`（master 内部消费，不进 SSE）/ `plugin_event`（转发为固定 SSE 事件名 `plugin`，载荷带 `{ pluginId, name, data }`）|
+| 平台内部与插件 | `session_info_changed`（master 消费写 `sessions.title`，同时投影为最小 `{ name }` 进 SSE 供前端实时更新标题）/ `plugin_event`（转发为固定 SSE 事件名 `plugin`，载荷带 `{ pluginId, name, data }`）|
 
 ## 名字空间：方法名与事件名是两套
 
@@ -183,7 +186,7 @@ SSE 事件名与插件内部 key 解耦：改 key / 改包名不影响前端监�
 |---|---|---|
 | **worker** | 无损 **coalescing**：`message_update` 按 message 只留窗口内最新快照（快照本身是累积全量，丢中间态不丢信息），60ms 窗口 + 边界事件 flush | 不打 id、不提文本、不改名、不算时长 —— 也就是**不做投影** |
 | **投影包**（`@pi-agent-platform/event-projection`） | 有损 **projection**：pi 事件 → 客户端 DTO（messageId、累积文本、toolCalls、usage、durationMs、事件改名、过滤 UI 无关事件） | 不做路由与限流 |
-| **入口**（`routes/events.ts`） | 序列化成 SSE；`plugin_event` 改名与 64 KiB / 100fps 硬上限；丢弃 master 内部事件 | 不做事件语义解释 |
+| **入口**（`routes/events.ts`） | 序列化成 SSE；`plugin_event` 改名与 64 KiB / 100fps 硬上限 | 不做事件语义解释（`session_info_changed` 由投影器裁成最小载荷） |
 
 判据：**coalescing 不改事件说了什么，projection 决定给谁看什么，入口决定怎么送出去。**
 
@@ -257,7 +260,7 @@ sequenceDiagram
 三组协议字段服务 `sessions.title` 与 pi 原生 display name 的双向同步：
 
 - **正向 `setSessionName`**：pi `AgentSession.setSessionName()` 的透传。它是内存 API 但穿透写文件（内部 append jsonl `session_info` entry 并**同步**发事件，先于本次 call 的 response 到达 master，FIFO 无竞态）；worker 活着时禁止绕过它直接改 jsonl（树簿记依赖内存态）
-- **事件 `session_info_changed`**（`data: { name }`）：**master 内部消费**写 `sessions.title`（无 row 即 placeholder → debug 跳过、不缓冲），**不进 SSE 流**（双端 `useSSE` 契约不变）
+- **事件 `session_info_changed`**（`data: { name }`）：**master 消费**写 `sessions.title`（无 row 即 placeholder → debug 跳过、不缓冲）；投影器同时把它以最小载荷 `{ name: string | null }` 转发进 SSE（客户端实时更新会话页 / 列表 / 浏览器标题），不放宽其它内部事件
 - **`CreateSessionResult.sessionName`**：`createSession` 带出 pi 侧当前名字，供加载时与 DB title 比对（heal，DB 优先）
 
 命名来源三通道（平台手动改名 / pi TUI / 未来自动命名插件）全部汇入同一事件回流；三种会话状态的行为矩阵见 [`pi-agent-server_session-lifecycle.md`](pi-agent-server_session-lifecycle.md) 的"Session title 双向同步"。

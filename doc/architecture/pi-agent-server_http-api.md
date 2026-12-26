@@ -27,8 +27,8 @@
 | `/api/sessions/:id` | POST | 更新（title 走改名同步语义，见下）|
 | `/api/sessions/:id/archive` | POST | 归档（软删除：DB status='archived'，sessions row 保留，可从历史重开）|
 | `/api/sessions/:id/delete` | POST | **硬删除**：DB row + pi session 文件 + attachment 子目录全部级联清掉 |
-| `/api/sessions/:id/messages` | GET | 历史消息列表（master 直接读 `pi_session_path` jsonl 文件，不走 IPC）；`?limit=&before=` 分页，见下 |
-| **`/api/sessions/:id/context`** | **GET** | **★ 统一 context 端点**(commands + models + session metadata + systemPrompt + contextUsage)|
+| `/api/sessions/:id/messages` | GET | 历史消息列表（master 直接读 `pi_session_path` jsonl 文件，不走 IPC）；`?limit=&before=` 分页；pi JSONL `type:"compaction"` 会作为 `role:"custom", customType:"compaction"` 记录项返回（含真实 `tokensBefore` / `summary` / `usage?` / `details?`），见下 |
+| **`/api/sessions/:id/context`** | **GET** | **★ 统一 context 端点**(commands + models + session metadata + systemPrompt + contextUsage)；`?usageOnly=1` 轻量刷新（仅 session/currentModel/currentThinkingLevel/contextUsage/run，不拉 commands/models/systemPrompt、不复活死 worker）|
 
 ## 会话交互（核心）
 
@@ -37,10 +37,11 @@
 | **`/api/sessions/agents/:agentId`** | **POST** | **占位 + spawn worker + 返 4 类 commands + models** | **master 生成**（UUID）|
 | `/api/sessions/:id/prompt` | POST | 发消息（URL 携带 sessionId）| URL |
 | `/api/sessions/:id/abort` | POST | 中断 | URL |
+| `/api/sessions/:id/steer/cancel` | POST | 取消未投递 steer：body `{ index?, text? }` 取消单条，`{ all: true }`（或空 body）清空全部；不触发 abort / 不中断当前 turn；返回 `{ ok, removed, removedText?, queue: { steering, followUp }, run }` 并广播最终 `queue_update`（空队列 / 已投递幂等）| URL |
 | `/api/sessions/:id/close` | POST | 杀 worker（IDE 关 tab） | URL |
 | `/api/sessions/:id/model` | POST | 切模型 | URL |
 | `/api/sessions/:id/think` | POST | 切 thinking | URL |
-| `/api/sessions/:id/command` | POST | dispatch slash command（builtin 经 `Session.executeCommand` 短路 → 未知 fallthrough worker 二级分发）| URL |
+| `/api/sessions/:id/command` | POST | dispatch slash command（builtin 经 `Session.executeCommand` 短路 → 未知 fallthrough worker 二级分发）；`/compact` 成功时 `result.data` 带真实 SDK 压缩结果 `{ kind:"compaction", summary?, tokensBefore?, tokensAfter?, usage?, details? }`（缺字段即省略）| URL |
 | `/api/sessions/:id/rename` | POST | 重命名 session（title 1-200 字符，空/undefined → 清空）；**同步 pi 原生命名**，见下“改名端点语义” | URL |
 | `/api/sessions/:id/attachments` | POST | 上传图片（base64，magic-byte sniff；上限 25 MB；PNG/JPEG/GIF/WebP） | URL |
 | `/api/sessions/:id/attachments` | GET | 列出 session 附件元数据（不含文件路径，新→旧） | URL |
@@ -302,7 +303,9 @@ reason: worker-death                       ← session 对象终态（close/崩�
 >
 > **`run` 字段三处一致**：`session_snapshot` 帧、`GET /api/sessions/:id`、`GET /api/sessions/:id/context` 都带同一份 `run`；客户端以 SSE 帧为准、HTTP 为初值。
 >
-> `session_info_changed` **不出现在此流**——它是 master 内部消费事件（写 `sessions.title` 后过滤，见 `routes/events.ts`），客户端契约不变。
+> `session_info_changed` 会出现在此流（最小载荷 `data: {"name":"..."}` 或 `{"name":null}`）——master 仍用它同步 `sessions.title`；客户端据此实时更新会话页标题、浏览器 `document.title` 与列表标题（SharedWorker 白名单 `SESSION_EVENTS` 已包含它）。
+>
+> `compaction_start` `{ reason?, tokensBefore? }` / `compaction_end` `{ reason?, aborted?, errorMessage?, tokensBefore?, tokensAfter?, summary?, usage?, details? }` 来自 pi 原生事件（只转发真实存在的字段）；`compaction_end` 详情来自 pi `result`（`tokensAfter` 为 SDK `estimatedTokensAfter`）。
 >
 > **订阅与终态**（core-session-refactor）：订阅经 `Session.subscribe`（`track()` 锚定无 worker 对象，绝不因开流而 spawn）。worker 死 → registry dispose → 下发 `session_disposed` 后关流；客户端（原生 EventSource）**自动重连**并经 `track()` 挂到下一个 Session 对象，消息流恢复。
 >

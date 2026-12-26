@@ -2,13 +2,16 @@
 /**
  * ContextUsage — shows how much of the model's context window is used.
  *
- * Renders as a small ring + percentage toolbar item in the chat top bar. Hovering
- * / focusing shows a custom tooltip below the trigger with per-row details
- * (used / limit / remaining / percent) using comma-grouped integers — keeps
- * precision so a developer can see e.g. "12,543 / 200,000 (6.27%)" at a glance.
+ * Renders as one compact ring (~24px) with the integer percentage embedded in
+ * the ring center — no separate label outside, so it stays narrow in the mobile
+ * top bar (390px) as well as on desktop. Hovering / focusing / tapping shows the
+ * custom tooltip with per-row details (used / limit / remaining / percent) using
+ * comma-grouped integers — keeps precision so a developer can see e.g.
+ * "12,543 / 200,000 (6.27%)" at a glance.
  *
- * Data source: `sse.contextCache.contextUsage` (filled by loadContext, refreshed
- * on each `agent_end` SSE event — see useSSE.ts).
+ * Data source: `sse.contextCache.contextUsage` (filled by loadContext and
+ * throttled usage refreshes on tool/message/compaction/command boundaries —
+ * see useSSE.ts).
  *
  * Edge cases:
  *   - contextUsage === null  → model has no registered contextWindow, or no
@@ -27,17 +30,17 @@ const sse = useSSE({ sessionId: props.sessionId })
 
 const usage = computed(() => sse.contextCache.value?.contextUsage ?? null)
 
-const RING_SIZE = 14
+const RING_SIZE = 24
 const RING_STROKE = 2
 const RING_R = (RING_SIZE - RING_STROKE) / 2
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_R
 
+/** Integer percent shown inside the ring (clamped to 0–100; 100% max). */
 const percentDisplay = computed<string>(() => {
   const u = usage.value
-  if (!u) return '—'
-  if (u.percent === null) return '—'
-  // Two-decimal precision is overkill for a 0–100 indicator; round.
-  return Math.round(u.percent).toString()
+  if (!u || u.percent === null) return '—'
+  const clamped = Math.min(100, Math.max(0, Math.round(u.percent)))
+  return `${clamped}%`
 })
 
 const ringOffset = computed<string>(() => {
@@ -240,37 +243,39 @@ onBeforeUnmount(() => {
     @click.stop="toggleTip"
     @keydown.enter.space.prevent="toggleTip"
   >
-    <svg
-      class="context-ring"
-      :width="RING_SIZE"
-      :height="RING_SIZE"
-      :viewBox="`0 0 ${RING_SIZE} ${RING_SIZE}`"
-      aria-hidden="true"
-    >
-      <!-- Track -->
-      <circle
-        :cx="RING_SIZE / 2"
-        :cy="RING_SIZE / 2"
-        :r="RING_R"
-        class="ring-track"
-        :stroke-width="RING_STROKE"
-        fill="none"
-      />
-      <!-- Progress -->
-      <circle
-        :cx="RING_SIZE / 2"
-        :cy="RING_SIZE / 2"
-        :r="RING_R"
-        :stroke="ringColor"
-        :stroke-width="RING_STROKE"
-        fill="none"
-        stroke-linecap="round"
-        :stroke-dasharray="RING_CIRCUMFERENCE"
-        :stroke-dashoffset="ringOffset"
-        :transform="`rotate(-90 ${RING_SIZE / 2} ${RING_SIZE / 2})`"
-      />
-    </svg>
-    <span class="context-pct" :style="{ color: ringColor }">{{ percentDisplay }}%</span>
+    <span class="context-ring-wrap">
+      <svg
+        class="context-ring"
+        :width="RING_SIZE"
+        :height="RING_SIZE"
+        :viewBox="`0 0 ${RING_SIZE} ${RING_SIZE}`"
+        aria-hidden="true"
+      >
+        <!-- Track -->
+        <circle
+          :cx="RING_SIZE / 2"
+          :cy="RING_SIZE / 2"
+          :r="RING_R"
+          class="ring-track"
+          :stroke-width="RING_STROKE"
+          fill="none"
+        />
+        <!-- Progress -->
+        <circle
+          :cx="RING_SIZE / 2"
+          :cy="RING_SIZE / 2"
+          :r="RING_R"
+          :stroke="ringColor"
+          :stroke-width="RING_STROKE"
+          fill="none"
+          stroke-linecap="round"
+          :stroke-dasharray="RING_CIRCUMFERENCE"
+          :stroke-dashoffset="ringOffset"
+          :transform="`rotate(-90 ${RING_SIZE / 2} ${RING_SIZE / 2})`"
+        />
+      </svg>
+      <span class="context-pct" :style="{ color: ringColor }">{{ percentDisplay }}</span>
+    </span>
 
     <!-- Teleport to body so the tooltip escapes the top-bar/menu container.
          Positioned below the trigger via fixed + transform in tipStyle. -->
@@ -303,13 +308,21 @@ onBeforeUnmount(() => {
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 0;
   flex: 0 0 auto;
-  font-size: 11px;
   color: var(--text-secondary);
-  padding: 2px 6px;
+  padding: 2px;
   user-select: none;
   cursor: default;
+}
+
+.context-ring-wrap {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .context-ring {
@@ -322,11 +335,16 @@ onBeforeUnmount(() => {
 }
 
 .context-pct {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
   font-variant-numeric: tabular-nums;
-  font-size: 11px;
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: -0.35px;
   line-height: 1;
-  min-width: 30px;
-  text-align: left;
+  pointer-events: none;
 }
 
 .context-tip {

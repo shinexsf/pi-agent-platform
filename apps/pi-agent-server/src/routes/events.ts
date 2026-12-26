@@ -113,9 +113,9 @@ export function createEventsRouter() {
 
       const unsubscribe = session.subscribe(
         (event: WorkerEvent) => {
-          // session_info_changed is master-internal (consumed to sync sessions.title
-          // in index.ts) — not part of the SSE client contract (design D6).
-          if (event.event === 'session_info_changed') return;
+          // session_info_changed: master still consumes it to sync sessions.title
+          // (index.ts), and it is now also projected (minimal `{ name }` payload)
+          // so clients can update the session/list/browser title live.
           // 插件事件：SSE 事件名固定为 `plugin`，载荷里带 pluginId / name / data；带硬上限兜底。
           // 注意：这个 `plugin.` 段**不随方法名迁移**（方法名是 `<key>.<name>`，事件名不是地址，
           // 带前缀是为了跟平台自身事件在同一条 SSE 流里可区分）。改它会打断前端订阅。

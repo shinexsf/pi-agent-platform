@@ -51,6 +51,9 @@ const props = defineProps<{
    * 用户改完再发 —— 这就是 pi `/tree` 的语义（leaf 已挪到该消息的 parent）。
    */
   draft?: string
+  /** Slash command currently running (owned by ChatView's SSE state; e.g. /compact). */
+  commandBusy?: boolean
+  commandBusyLabel?: string
   /** Per-tab attachment handler injected by App.vue (Option A — cache 直传). */
   attachmentsUploader: {
     uploadImage: (file: File) => Promise<UploadedAttachment | null>
@@ -70,6 +73,9 @@ const emit = defineEmits<{
 // SlashCommandMenu subscribes itself and doesn't need props from this component.
 const sse = useSSE({ sessionId: props.sessionId })
 const commands = computed<SlashCommand[]>(() => sse.contextCache.value?.commands ?? [])
+/** A slash command is running (e.g. /compact) — keep input busy & block duplicates. */
+const commandBusy = computed(() => Boolean(props.commandBusy))
+const commandBusyLabel = computed(() => props.commandBusyLabel || '执行中…')
 
 // ── Resize handle (drag top edge to change height) ──
 const MIN_H = 84
@@ -180,6 +186,7 @@ function applyFilePath(label: string, relativePath: string) {
 }
 
 function send() {
+  if (commandBusy.value) return
   const text = input.value.trim()
   if (!text) return
 
@@ -233,6 +240,7 @@ function abortSend() {
 }
 
 function sendSteer() {
+  if (commandBusy.value) return
   const text = input.value.trim()
   if (!text) return
 
@@ -342,6 +350,7 @@ function onKeyDown(e: KeyboardEvent) {
   // Default: Enter sends (or steers if agent is working)
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault()
+    if (commandBusy.value) return
     if (props.sending) {
       sendSteer()  // Agent is working, send as steer message
     } else {
@@ -509,6 +518,7 @@ onUnmounted(() => {
   <div
     ref="wrapperEl"
     class="input-wrapper"
+    :class="{ 'is-busy': commandBusy }"
     :style="wrapperHeight ? { height: wrapperHeight + 'px' } : undefined"
     @dragover="onDragOver"
     @drop="onDrop"
@@ -602,9 +612,22 @@ onUnmounted(() => {
           slot="chat.composer.right"
           :session-id="sessionId"
         />
+        <!-- Busy state for a running slash command (e.g. /compact): duplicate submits blocked -->
+        <button
+          v-if="commandBusy"
+          class="command-busy-btn"
+          type="button"
+          disabled
+          :aria-label="commandBusyLabel"
+          :title="commandBusyLabel"
+          data-probe="command-busy-btn"
+        >
+          <span class="command-busy-spinner" aria-hidden="true" />
+          <span>{{ commandBusyLabel }}</span>
+        </button>
         <!-- Steer button: only visible when agent is working -->
         <button
-          v-if="sending"
+          v-if="!commandBusy && sending"
           class="steer-btn"
           type="button"
           data-tooltip="Send steer message (Enter)"
@@ -615,7 +638,7 @@ onUnmounted(() => {
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2.5 4.5 13.5H10l-1 8 8.5-11H12z"/></svg>
         </button>
         <button
-          v-if="sending"
+          v-if="!commandBusy && sending"
           class="abort-btn"
           type="button"
           title="Stop agent"
@@ -625,7 +648,7 @@ onUnmounted(() => {
           <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><rect x="6.5" y="6.5" width="11" height="11" rx="2.2" fill="currentColor"/></svg>
         </button>
         <button
-          v-else
+          v-else-if="!commandBusy"
           class="send-btn"
           type="button"
           :disabled="disabled || !input.trim()"
@@ -847,6 +870,37 @@ onUnmounted(() => {
   background: var(--accent-soft);
   position: relative;
 }
+.input-wrapper.is-busy {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.command-busy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: default;
+  flex-shrink: 0;
+}
+.command-busy-spinner {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--accent) 28%, transparent);
+  border-top-color: var(--accent);
+  animation: command-busy-spin 0.9s linear infinite;
+}
+@keyframes command-busy-spin {
+  to { transform: rotate(360deg); }
+}
+
 .steer-btn:hover::after {
   content: attr(data-tooltip);
   position: absolute;

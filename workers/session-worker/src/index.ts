@@ -91,6 +91,14 @@ function respond(id: number, ok: boolean, resultOrError: unknown): void {
   }
 }
 
+/** Serialize queue mutations (steer/followUp queueing while streaming + cancel). */
+let queueMutationChain: Promise<unknown> = Promise.resolve();
+function serializeQueueMutation<T>(fn: () => Promise<T>): Promise<T> {
+  const next = queueMutationChain.then(fn, fn);
+  queueMutationChain = next.then(() => undefined, () => undefined);
+  return next;
+}
+
 // ---------- forward method handlers ----------
 //
 // Each entry is one method's implementation. `dispatch()` never `switch`es on the
@@ -139,86 +147,92 @@ const forwardHandlers: Record<WorkerMethod, (args: unknown[]) => Promise<unknown
 
   prompt: async (args) => {
     if (!currentSession) throw new Error('no active session');
-    const [message, promptOptions] = args as [
-      string,
-      {
-        streamingBehavior?: 'steer' | 'followUp';
-        attachments?: Array<{ id: string; sha: string; mimeType: string; filename: string; originalFilename: string }>;
-      }?,
-    ];
-    if (!promptOptions?.attachments || promptOptions.attachments.length === 0) {
-      // No attachments — pass through to existing session.prompt path.
-      await currentSession.prompt(message, { streamingBehavior: promptOptions?.streamingBehavior });
-      return null;
-    }
-    // Resolve each attachment: images → base64 via processImage pipeline,
-    // non-images → <file path> tag prompting agent to read.
-    const images: Array<{ type: 'image'; mimeType: string; data: string }> = [];
-    let augmentedText = message;
-    for (const att of promptOptions.attachments) {
-      const absPath = path.join(ATTACHMENTS_ROOT!, currentHandle ?? '', att.filename);
+    const session = currentSession;
+    const runPrompt = async () => {
+      const [message, promptOptions] = args as [
+        string,
+        {
+          streamingBehavior?: 'steer' | 'followUp';
+          attachments?: Array<{ id: string; sha: string; mimeType: string; filename: string; originalFilename: string }>;
+        }?,
+      ];
+      if (!promptOptions?.attachments || promptOptions.attachments.length === 0) {
+        // No attachments — pass through to existing session.prompt path.
+        await session.prompt(message, { streamingBehavior: promptOptions?.streamingBehavior });
+        return null;
+      }
+      // Resolve each attachment: images → base64 via processImage pipeline,
+      // non-images → <file path> tag prompting agent to read.
+      const images: Array<{ type: 'image'; mimeType: string; data: string }> = [];
+      let augmentedText = message;
+      for (const att of promptOptions.attachments) {
+        const absPath = path.join(ATTACHMENTS_ROOT!, currentHandle ?? '', att.filename);
 
-      // Branch: image vs non-image
-      if (isImageMimeType(att.mimeType)) {
-        // ── Image path: existing base64 pipeline ──
-        let bytes: Uint8Array;
-        try {
-          bytes = readAttachmentBytes(currentHandle ?? '', att.filename, att.sha, att.mimeType);
-        } catch (err) {
-          logger.warn({ err, attachmentId: att.id }, 'skip image');
-          const ext = extForMimeType(att.mimeType);
-          augmentedText += `\n<file path="${absPath}">[attachment load failed: ${(err as Error).message}]</file>`;
-          continue;
-        }
-        let processed;
-        try {
-          const resized = await resizeImage(bytes, att.mimeType);
-          if (!resized) {
-            processed = {
-              ok: false as const,
-              message: '[Image omitted: could not be resized below the inline image size limit.]',
-            };
-          } else {
-            const hints: string[] = [];
-            const dimensionNote = formatDimensionNote(resized);
-            if (dimensionNote) hints.push(dimensionNote);
-            processed = {
-              ok: true as const,
-              data: resized.data,
-              mimeType: resized.mimeType,
-              hints,
-            };
+        // Branch: image vs non-image
+        if (isImageMimeType(att.mimeType)) {
+          // ── Image path: existing base64 pipeline ──
+          let bytes: Uint8Array;
+          try {
+            bytes = readAttachmentBytes(currentHandle ?? '', att.filename, att.sha, att.mimeType);
+          } catch (err) {
+            logger.warn({ err, attachmentId: att.id }, 'skip image');
+            const ext = extForMimeType(att.mimeType);
+            augmentedText += `\n<file path="${absPath}">[attachment load failed: ${(err as Error).message}]</file>`;
+            continue;
           }
-        } catch (err) {
-          logger.warn({ err, attachmentId: att.id }, 'resizeImage failed');
-          augmentedText += `\n<file path="${absPath}">[image processing failed]</file>`;
-          continue;
-        }
-        if (!processed.ok) {
-          augmentedText += `\n<file path="${absPath}">${processed.message}</file>`;
-          continue;
-        }
-        const ext = extForMimeType(processed.mimeType);
-        const hintLines = processed.hints.length ? processed.hints : [];
-        augmentedText += `\n<file path="${absPath}">${hintLines.join('\n')}</file>`;
-        images.push({ type: 'image', mimeType: processed.mimeType, data: processed.data });
-      } else {
-        // ── Non-image path: <file> tag with metadata ──
-        try {
-          readAttachmentBytes(currentHandle ?? '', att.filename, att.sha, att.mimeType);
-          const displayName = att.originalFilename || att.id;
-          augmentedText += `\n<file path="${absPath}" name="${displayName}" type="${att.mimeType}"></file>`;
-        } catch (err) {
-          logger.warn({ err, attachmentId: att.id }, 'skip non-image');
-          augmentedText += `\n<file path="${absPath}">[attachment load failed: ${(err as Error).message}]</file>`;
+          let processed;
+          try {
+            const resized = await resizeImage(bytes, att.mimeType);
+            if (!resized) {
+              processed = {
+                ok: false as const,
+                message: '[Image omitted: could not be resized below the inline image size limit.]',
+              };
+            } else {
+              const hints: string[] = [];
+              const dimensionNote = formatDimensionNote(resized);
+              if (dimensionNote) hints.push(dimensionNote);
+              processed = {
+                ok: true as const,
+                data: resized.data,
+                mimeType: resized.mimeType,
+                hints,
+              };
+            }
+          } catch (err) {
+            logger.warn({ err, attachmentId: att.id }, 'resizeImage failed');
+            augmentedText += `\n<file path="${absPath}">[image processing failed]</file>`;
+            continue;
+          }
+          if (!processed.ok) {
+            augmentedText += `\n<file path="${absPath}">${processed.message}</file>`;
+            continue;
+          }
+          const ext = extForMimeType(processed.mimeType);
+          const hintLines = processed.hints.length ? processed.hints : [];
+          augmentedText += `\n<file path="${absPath}">${hintLines.join('\n')}</file>`;
+          images.push({ type: 'image', mimeType: processed.mimeType, data: processed.data });
+        } else {
+          // ── Non-image path: <file> tag with metadata ──
+          try {
+            readAttachmentBytes(currentHandle ?? '', att.filename, att.sha, att.mimeType);
+            const displayName = att.originalFilename || att.id;
+            augmentedText += `\n<file path="${absPath}" name="${displayName}" type="${att.mimeType}"></file>`;
+          } catch (err) {
+            logger.warn({ err, attachmentId: att.id }, 'skip non-image');
+            augmentedText += `\n<file path="${absPath}">[attachment load failed: ${(err as Error).message}]</file>`;
+          }
         }
       }
-    }
-    await currentSession.prompt(augmentedText, {
-      streamingBehavior: promptOptions.streamingBehavior,
-      images,
-    } as any);
-    return null;
+      await session.prompt(augmentedText, {
+        streamingBehavior: promptOptions.streamingBehavior,
+        images,
+      } as any);
+      return null;
+    };
+    // While a turn is streaming, prompt() only enqueues (fast) — serialize with
+    // cancel/mutation ops so queue ordering is deterministic under races.
+    return session.isStreaming ? serializeQueueMutation(runPrompt) : runPrompt();
   },
 
   abort: async () => {
@@ -272,13 +286,31 @@ const forwardHandlers: Record<WorkerMethod, (args: unknown[]) => Promise<unknown
 
   compact: async () => {
     if (!currentSession) throw new Error('no active session');
-    await currentSession.compact();
-    return null;
+    return currentSession.compact();
   },
 
   getContextUsage: async () => {
     if (!currentSession) throw new Error('no active session');
     return currentSession.getContextUsage();
+  },
+
+  // ── Steer queue control (pi SDK clearQueue/getSteeringMessages are authority) ──
+  getSteeringMessages: async () => {
+    if (!currentSession) throw new Error('no active session');
+    return currentSession.getSteeringMessages();
+  },
+
+  clearQueue: async () => {
+    if (!currentSession) throw new Error('no active session');
+    const session = currentSession;
+    return serializeQueueMutation(async () => session.clearQueue());
+  },
+
+  cancelSteering: async (args) => {
+    if (!currentSession) throw new Error('no active session');
+    const session = currentSession;
+    const [options] = args as [{ index?: number; text?: string; all?: boolean }?];
+    return serializeQueueMutation(async () => session.cancelSteering(options));
   },
 
   getSystemPrompt: async () => {
@@ -327,6 +359,9 @@ const FORWARD_METHOD_DESCRIPTIONS: Partial<Record<WorkerMethod, string>> = {
   listAvailableModels: '列出可用 model，pi-native',
   compact: '压缩上下文，pi-native',
   getContextUsage: '读取上下文用量，pi-native',
+  getSteeringMessages: '读取未投递的 steer/followUp 队列（pi SDK getSteeringMessages/getFollowUpMessages）',
+  clearQueue: '清空未投递队列（pi SDK clearQueue）',
+  cancelSteering: '取消未投递的 steer（单条或全部；不中断当前 turn）',
   getSystemPrompt: '读取系统提示词，pi-native',
   getSessionResources: '读取会话资源清单，pi-native',
   getLeafId: '读取当前分支末端（pi 的 leaf，只在内存里），pi-native',

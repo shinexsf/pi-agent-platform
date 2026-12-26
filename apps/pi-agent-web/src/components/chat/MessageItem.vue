@@ -6,6 +6,7 @@ import ImageGrid from './ImageGrid.vue'
 import PluginUserMessageBubble from './PluginUserMessageBubble.vue'
 import SystemEventCard from './SystemEventCard.vue'
 import CustomMessageCard from './CustomMessageCard.vue'
+import CompactionCard from './CompactionCard.vue'
 import { parseSystemEvent } from './systemEvent'
 import { resolveToolBlock } from './tool-blocks'
 import PluginToolCard from './tool-blocks/PluginToolCard.vue'
@@ -36,6 +37,15 @@ const emit = defineEmits<{
 
 const isUser = computed(() => props.message.role === 'user')
 const isCustom = computed(() => props.message.role === 'custom')
+const isCompactionCard = computed(
+  () => isCustom.value && (props.message.customType === 'compaction' || props.message.customType === 'compaction_pending'),
+)
+const isCommandEcho = computed(() => isUser.value && props.message.id.startsWith('cmd-echo-'))
+const commandRunning = computed(() => isUser.value && Boolean((props.message as any).__commandRunning))
+const commandRunningLabel = computed(() => {
+  const text = (props.message.content ?? '').trim().toLowerCase()
+  return text.startsWith('/compact') ? '正在压缩上下文…' : '执行中…'
+})
 const parsedSystemEvent = computed(() => (isUser.value ? parseSystemEvent(props.message.content ?? '') : null))
 const isSystemEvent = computed(() => parsedSystemEvent.value !== null)
 const systemEventRule = computed(() => (isSystemEvent.value ? rendererFor('system-event') : undefined))
@@ -245,8 +255,9 @@ async function downloadFile(attId: string, fileName: string) {
 
   <!-- pi custom message / custom role（默认内置卡片；R12 custom-message 渲染器可替换） -->
   <div v-else-if="isCustom" class="message-custom">
+    <CompactionCard v-if="isCompactionCard" :message="message" />
     <PluginUserMessageBubble
-      v-if="customRule"
+      v-else-if="customRule"
       :rule="customRule"
       :message="message"
       :file-attachments="fileAttachments"
@@ -274,8 +285,12 @@ async function downloadFile(attId: string, fileName: string) {
       :file-attachments="fileAttachments"
       :session-id="sessionId"
     />
-    <div v-else class="message-user-bubble">
+    <div v-else class="message-user-bubble" :class="{ 'is-command': isCommandEcho, 'is-command-running': commandRunning }">
       <span class="message-user-text">{{ userDisplayContent }}</span>
+      <span v-if="commandRunning" class="command-running-row">
+        <span class="command-spinner" aria-hidden="true" />
+        <span>{{ commandRunningLabel }}</span>
+      </span>
       <!-- 内置图片渲染（R12 user-images 可替换） -->
       <PluginUserMessageBubble
         v-if="userImagesRule && message.images && message.images.length > 0"
@@ -461,6 +476,35 @@ async function downloadFile(attId: string, fileName: string) {
   word-wrap: break-word;
   white-space: pre-wrap;
   text-align: left;
+}
+.message-user-bubble.is-command {
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--accent);
+}
+.message-user-bubble.is-command-running {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.command-running-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 5px;
+  font-size: 11.5px;
+  color: var(--accent-ink);
+}
+.command-spinner {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--accent) 30%, transparent);
+  border-top-color: var(--accent);
+  animation: command-spin 0.9s linear infinite;
+  flex: 0 0 auto;
+}
+@keyframes command-spin {
+  to { transform: rotate(360deg); }
 }
 
 .message-user-toggle {

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref, onMounted, computed, watch } from 'vue';
+import { ref, onMounted, onUnmounted, computed, watch } from 'vue';
+import type { SessionTitleUpdate } from '../composables/useSSE';
 import { useRouter, useRoute } from 'vue-router';
 import type { SessionDTO, AgentDTO } from '@pi-agent-platform/shared-types';
 import AppIcon from '../components/ui/AppIcon.vue';
@@ -199,7 +200,76 @@ watch(pageSize, () => {
   else page.value = 1;
 });
 
-onMounted(() => load());
+// ── Live title sync ──
+// Chat tabs broadcast `pi:session-title-changed` (BroadcastChannel + window
+// event) when a session is renamed; the list also does a silent title poll so
+// renames from another client/API show up while this page stays open.
+function applyTitleUpdate(update: SessionTitleUpdate): void {
+  const row = sessions.value.find((s) => s.id === update.sessionId);
+  if (!row) return;
+  if ((row.title ?? null) === (update.title ?? null)) return;
+  row.title = update.title ?? undefined;
+}
+
+let titleChannel: BroadcastChannel | null = null;
+function onTitleWindowEvent(ev: Event): void {
+  const detail = (ev as CustomEvent<SessionTitleUpdate>).detail;
+  if (detail && typeof detail.sessionId === 'string') applyTitleUpdate(detail);
+}
+
+let silentTitleTimer: ReturnType<typeof setInterval> | null = null;
+let silentRefreshing = false;
+async function refreshTitlesSilent(): Promise<void> {
+  if (silentRefreshing || loading.value) return;
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+  silentRefreshing = true;
+  try {
+    const params = new URLSearchParams({ page: String(page.value), pageSize: String(pageSize.value) });
+    if (selectedAgentId.value) params.set('agent_id', selectedAgentId.value);
+    if (debouncedSearch.value) params.set('search', debouncedSearch.value);
+    const res = await fetch(`/api/sessions?${params}`);
+    if (!res.ok) return;
+    const data = (await res.json()) as { sessions: SessionDTO[] };
+    for (const s of data.sessions ?? []) {
+      const row = sessions.value.find((r) => r.id === s.id);
+      if (row) row.title = s.title;
+    }
+  } catch { /* silent background refresh — ignore transient errors */ }
+  finally { silentRefreshing = false; }
+}
+
+function onListVisibilityChange(): void {
+  if (document.visibilityState === 'visible') void refreshTitlesSilent();
+}
+
+onMounted(() => {
+  load();
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      titleChannel = new BroadcastChannel('pi-session-title');
+      titleChannel.onmessage = (ev) => {
+        const detail = ev.data as SessionTitleUpdate | undefined;
+        if (detail && typeof detail.sessionId === 'string') applyTitleUpdate(detail);
+      };
+    }
+  } catch { /* BroadcastChannel unavailable */ }
+  window.addEventListener('pi:session-title-changed', onTitleWindowEvent);
+  document.addEventListener('visibilitychange', onListVisibilityChange);
+  window.addEventListener('focus', onListVisibilityChange);
+  silentTitleTimer = setInterval(() => { void refreshTitlesSilent(); }, 3000);
+});
+
+onUnmounted(() => {
+  titleChannel?.close();
+  titleChannel = null;
+  window.removeEventListener('pi:session-title-changed', onTitleWindowEvent);
+  document.removeEventListener('visibilitychange', onListVisibilityChange);
+  window.removeEventListener('focus', onListVisibilityChange);
+  if (silentTitleTimer !== null) {
+    clearInterval(silentTitleTimer);
+    silentTitleTimer = null;
+  }
+});
 </script>
 
 <template>

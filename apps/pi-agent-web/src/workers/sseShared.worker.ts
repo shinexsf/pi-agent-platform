@@ -43,6 +43,8 @@ const SESSION_EVENTS = [
   'plugin',
   // 分支变化（change: session-tree-and-fork）：宿主合成，pi 的 `session_tree` 只发扩展。
   'session_branch',
+  // 会话标题变化（投影的最小载荷 `{ name }`）：会话页 / 浏览器标题实时更新。
+  'session_info_changed',
 ] as const
 
 /** 静默超过这个时间的 port 视为已被浏览器回收（标签页崩溃 / 冻结后不再唤醒）。 */

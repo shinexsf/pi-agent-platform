@@ -811,6 +811,16 @@ export async function createSession(
 interface AgentSessionLike {
   prompt(text: string, options?: { streamingBehavior?: 'steer' | 'followUp' }): Promise<void>;
   abort(): Promise<void>;
+  /** pi 1.3: true while a turn is running (queued prompt returns quickly). */
+  readonly isStreaming?: boolean;
+  /** pi 1.3: clear both queues; returns the removed messages. */
+  clearQueue(): { steering: string[]; followUp: string[] };
+  /** pi 1.3: pending queue reads (queued, not yet delivered). */
+  getSteeringMessages(): readonly string[];
+  getFollowUpMessages(): readonly string[];
+  /** pi 1.3: public queue entry points (used to restore remaining items). */
+  steer(text: string, images?: unknown[], options?: { source?: string }): Promise<unknown>;
+  followUp(text: string, images?: unknown[], options?: { source?: string }): Promise<unknown>;
   /** pi >= 1.1.0: public getter — current effective system prompt (forced prompt while a run holds one). */
   readonly systemPrompt?: string;
   setModel(model: Model<any>): Promise<void>;
@@ -960,6 +970,95 @@ export class PiSessionAdapter {
 
   async abort(): Promise<void> {
     await this.real.abort();
+  }
+
+  /** True while a model turn is actively streaming (pi-native). */
+  get isStreaming(): boolean {
+    return Boolean(this.real.isStreaming);
+  }
+
+  /** Pending steering + follow-up queues (pi SDK is the authority). */
+  getSteeringMessages(): { steering: string[]; followUp: string[] } {
+    return {
+      steering: [...this.real.getSteeringMessages()],
+      followUp: [...this.real.getFollowUpMessages()],
+    };
+  }
+
+  /** Clear both pending queues via pi SDK clearQueue(); returns what was removed. */
+  clearQueue(): { steering: string[]; followUp: string[] } {
+    const cleared = this.real.clearQueue();
+    return {
+      steering: [...(cleared?.steering ?? [])],
+      followUp: [...(cleared?.followUp ?? [])],
+    };
+  }
+
+  /**
+   * Cancel queued (not-yet-delivered) steering messages.
+   *
+   * pi SDK has no per-item removal, so a single-item cancel is implemented against
+   * the authoritative SDK queues: read getSteeringMessages(), clearQueue(), then
+   * re-queue the remaining items in order (follow-up items are also preserved).
+   * The worker serializes queue mutations so concurrent send/cancel cannot interleave.
+   * Never aborts the current turn.
+   */
+  async cancelSteering(options?: { index?: number; text?: string; all?: boolean }): Promise<{
+    removed: number;
+    removedText?: string;
+    queue: { steering: string[]; followUp: string[] };
+  }> {
+    const before = this.getSteeringMessages();
+    if (before.steering.length === 0) {
+      return { removed: 0, queue: before };
+    }
+
+    const clearAll = options?.all === true;
+    let targetIndex = -1;
+    if (!clearAll) {
+      const idx = typeof options?.index === 'number' && Number.isInteger(options.index) ? options.index : -1;
+      const text = typeof options?.text === 'string' ? options.text : undefined;
+      if (idx >= 0 && idx < before.steering.length && (text === undefined || before.steering[idx] === text)) {
+        targetIndex = idx;
+      } else if (text !== undefined) {
+        // Earlier item may have been delivered concurrently and shifted indices —
+        // match by text so we cancel the intended message, never a different one.
+        targetIndex = before.steering.indexOf(text);
+      }
+      if (targetIndex < 0) {
+        // Already delivered / not present → idempotent no-op, current turn untouched.
+        return { removed: 0, queue: before };
+      }
+    }
+
+    const removedText = clearAll ? undefined : before.steering[targetIndex];
+    const cleared = this.clearQueue();
+    const followUps = cleared.followUp.length > 0 ? cleared.followUp : before.followUp;
+    const remainingSteering = clearAll
+      ? []
+      : before.steering.filter((_, i) => i !== targetIndex);
+
+    for (const text of remainingSteering) {
+      try {
+        await this.real.steer(text);
+      } catch (err) {
+        logger.warn({ err, text }, 're-queue remaining steering message failed');
+      }
+    }
+    for (const text of followUps) {
+      try {
+        await this.real.followUp(text);
+      } catch (err) {
+        logger.warn({ err, text }, 're-queue remaining followUp message failed');
+      }
+    }
+
+    const queue = this.getSteeringMessages();
+    return {
+      removed: clearAll ? cleared.steering.length : 1,
+      ...(removedText !== undefined ? { removedText } : {}),
+      queue,
+    };
   }
 
   async setModel(provider: string, modelId: string): Promise<void> {
@@ -1112,7 +1211,7 @@ export class PiSessionAdapter {
 
     // 3. Builtin: compact
     if (name === 'compact') {
-      await this.real.compact();
+      await this.compact();
       return;
     }
 
@@ -1145,9 +1244,23 @@ export class PiSessionAdapter {
     }));
   }
 
-  /** Compact the session context (C3 / D4). */
-  async compact(): Promise<void> {
-    await this.real.compact();
+  /** Compact the session context (C3 / D4). Returns the SDK result's real fields only. */
+  async compact(): Promise<{
+    summary?: string;
+    tokensBefore?: number;
+    tokensAfter?: number;
+    usage?: unknown;
+    details?: unknown;
+  } | null> {
+    const res = await this.real.compact() as Record<string, unknown> | undefined;
+    if (!res || typeof res !== 'object') return null;
+    return {
+      ...(typeof res.summary === 'string' ? { summary: res.summary } : {}),
+      ...(typeof res.tokensBefore === 'number' ? { tokensBefore: res.tokensBefore } : {}),
+      ...(typeof res.estimatedTokensAfter === 'number' ? { tokensAfter: res.estimatedTokensAfter } : {}),
+      ...(res.usage !== undefined ? { usage: res.usage } : {}),
+      ...(res.details !== undefined ? { details: res.details } : {}),
+    };
   }
 
   /**

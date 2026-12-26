@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref, computed, nextTick, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { useSSE } from '../composables/useSSE'
+import { useSSE, publishSessionTitle } from '../composables/useSSE'
 import { useAttachments } from '../composables/useAttachments'
 import MessageList from '../components/chat/MessageList.vue'
 import InputBox from '../components/chat/InputBox.vue'
@@ -457,6 +457,25 @@ const titleSublineTitle = computed(() => {
   return [agentName.value, modelLabel, currentThinkingLevel.value].filter(Boolean).join(' · ')
 })
 
+// Live title updates (pi-side rename / HTTP rename) — keep header + tab title in sync.
+watch(
+  () => sse.sessionTitle.value,
+  (title) => {
+    if (title === null) return
+    sessionTitle.value = title
+  },
+)
+
+let baseDocumentTitle = 'pi-agent-platform'
+watch(
+  displayTitle,
+  (title) => {
+    if (typeof document === 'undefined') return
+    document.title = title ? `${title} · ${baseDocumentTitle}` : baseDocumentTitle
+  },
+  { immediate: true },
+)
+
 // 加载session和agent信息
 async function loadSessionInfo() {
   try {
@@ -464,7 +483,8 @@ async function loadSessionInfo() {
     const sessionRes = await fetch(`/api/sessions/${sessionId.value}`)
     if (sessionRes.ok) {
       const session = await sessionRes.json()
-      sessionTitle.value = session.title || ''
+      // Don't clobber a newer live title frame that arrived while this GET was in flight.
+      if (sse.sessionTitle.value === null) sessionTitle.value = session.title || ''
       if (session.agentId && !agentId.value) {
         agentId.value = session.agentId
       }
@@ -509,6 +529,7 @@ async function saveTitle() {
     })
     if (res.ok) {
       sessionTitle.value = newTitle
+      publishSessionTitle(sessionId.value, newTitle || null)
     }
   } catch (err) {
     console.error('[ChatView] rename failed:', err)
@@ -521,6 +542,11 @@ async function saveTitle() {
 function cancelEditTitle() {
   isEditingTitle.value = false
 }
+
+const commandBusy = computed(() => sse.runningCommand.value !== null)
+const commandBusyLabel = computed(() =>
+  sse.runningCommand.value?.name.toLowerCase() === 'compact' ? '压缩中…' : '执行中…',
+)
 
 // ── 会话页顶栏右侧菜单（⋯）────────────────────────────────────────────────
 //
@@ -669,6 +695,7 @@ let uninstallSidebarOpenRequest: (() => void) | null = null
 let uninstallFilePreviewRequest: (() => void) | null = null
 
 onMounted(async () => {
+  if (typeof document !== 'undefined') baseDocumentTitle = 'pi-agent-platform'
   uninstallPanelDismiss = installPanelDismiss()
   uninstallSidebarOpenRequest = onSidebarOpenRequest(openSidebarFromPlugin)
   uninstallFilePreviewRequest = onFilePreviewRequest(handleFilePreviewRequest)
@@ -685,6 +712,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  if (typeof document !== 'undefined') document.title = baseDocumentTitle
   if (chatChangedTimer) clearTimeout(chatChangedTimer)
   uninstallPanelDismiss?.()
   uninstallPanelDismiss = null
@@ -848,12 +876,18 @@ onUnmounted(() => {
         />
         <!-- 底部区（steer + 输入框）与消息列同宽、一起随 chat-main 居中收窄 -->
         <div class="chat-footer">
-          <SteerSubBar :steering="sse.steeringQueue.value" />
+          <SteerSubBar
+            :steering="sse.steeringQueue.value"
+            @cancel="(index: number, text: string) => sse.cancelSteer(index, text)"
+            @clear-all="sse.cancelSteer()"
+          />
           <InputBox
             :session-id="sessionId"
             :agent-id="agentId"
             :disabled="!sse.connected.value"
             :sending="isRunning"
+            :command-busy="commandBusy"
+            :command-busy-label="commandBusyLabel"
             :draft="pendingEditorText"
             :attachments-uploader="attachments"
             @send="handleSend"

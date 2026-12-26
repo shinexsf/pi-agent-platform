@@ -44,7 +44,7 @@ master: sessionRegistry().getOrCreate → INSERT sessions + Session.hasRow = tru
 [继续 prompt / steer / followUp]
   ↓
 [事件流] Session.subscribe → pool emit('session_event') → Session 分发 → SSE → 客户端
-         （`session_info_changed` 由 master 内部消费写 sessions.title，不进 SSE；
+         （`session_info_changed` 由 master 写 sessions.title，同时由投影器以最小 `{ name }` 进 SSE；
           worker 死 → registry.dispose → SSE 收 `session_disposed` 关流重连）
 
 [用户/IDE 关 tab 或 master 退出]

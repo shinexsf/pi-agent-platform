@@ -328,7 +328,7 @@ export interface SessionRegistryDeps {
 /** Result of a session-level builtin command (task 2.7). */
 export type CommandOutcome =
   | { handled: false }
-  | { handled: true; ok: true; text: string }
+  | { handled: true; ok: true; text: string; data?: unknown }
   | { handled: true; ok: false; error: string; code: string };
 
 /** Surface texts for executeCommand — HTTP defaults to English, IM passes 'zh'. */
@@ -711,8 +711,13 @@ export class Session {
       }
       case 'compact': {
         if (!this.alive) return { handled: true, ok: false, error: T.notActive, code: 'session_not_active' };
-        await this.deps.workerPool.call(this.id, 'compact', []);
-        return { handled: true, ok: true, text: T.compactDone };
+        const result = await this.deps.workerPool.call<Record<string, unknown> | null>(this.id, 'compact', []);
+        return {
+          handled: true,
+          ok: true,
+          text: T.compactDone,
+          ...(result && typeof result === 'object' ? { data: { kind: 'compaction', ...result } } : {}),
+        };
       }
       case 'name': {
         const row = this.deps.sessionRepo.get(this.id);

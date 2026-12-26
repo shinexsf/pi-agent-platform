@@ -35,7 +35,8 @@ interface RawEvent {
   toolCallId?: string;
   toolName?: string;
   args?: Record<string, unknown>;
-  result?: { content?: unknown };
+  /** tool_execution_end `{ content }` OR compaction_end `CompactionResult`. */
+  result?: unknown;
   partialResult?: unknown;
   isError?: boolean;
   durationMs?: number;
@@ -61,6 +62,8 @@ interface RawEvent {
   tokensBefore?: number;
   tokensAfter?: number;
   summary?: string;
+  /** pi `session_info_changed`：pi-native session display name (undefined = cleared). */
+  name?: string;
 }
 
 export interface SessionProjector {
@@ -324,7 +327,8 @@ export function createSessionProjector(): SessionProjector {
         case 'tool_execution_end': {
           // pi 的 `result` 是 ToolResult 对象 `{ content, details, usage }`，
           // 不是 content 数组本身——要钻到 `.content` 才能拿到文本块。
-          const text = extractText(raw.result?.content);
+          const toolResult = raw.result as { content?: unknown } | undefined;
+          const text = extractText(toolResult?.content);
           return {
             name: 'tool_result',
             data: {
@@ -366,15 +370,33 @@ export function createSessionProjector(): SessionProjector {
             },
           };
 
-        case 'compaction_end':
+        case 'compaction_end': {
+          // pi 1.3 SDK puts the real details in `result` (CompactionResult):
+          // { summary, firstKeptEntryId, tokensBefore, estimatedTokensAfter?, usage?, details? }.
+          // Forward only fields actually present — never synthesize missing numbers.
+          const cr = (raw.result && typeof raw.result === 'object'
+            ? (raw.result as Record<string, unknown>)
+            : undefined);
+          const tokensBefore = typeof cr?.tokensBefore === 'number'
+            ? cr.tokensBefore
+            : typeof raw.tokensBefore === 'number' ? raw.tokensBefore : undefined;
+          const tokensAfter = typeof cr?.estimatedTokensAfter === 'number'
+            ? cr.estimatedTokensAfter
+            : typeof raw.tokensAfter === 'number' ? raw.tokensAfter : undefined;
           return {
             name: 'compaction_end',
             data: {
               ...(raw.reason ? { reason: raw.reason } : {}),
-              ...(typeof raw.tokensBefore === 'number' ? { tokensBefore: raw.tokensBefore } : {}),
-              ...(typeof raw.tokensAfter === 'number' ? { tokensAfter: raw.tokensAfter } : {}),
+              ...(typeof raw.aborted === 'boolean' ? { aborted: raw.aborted } : {}),
+              ...(raw.errorMessage ? { errorMessage: raw.errorMessage } : {}),
+              ...(typeof tokensBefore === 'number' ? { tokensBefore } : {}),
+              ...(typeof tokensAfter === 'number' ? { tokensAfter } : {}),
+              ...(typeof cr?.summary === 'string' ? { summary: cr.summary } : {}),
+              ...(cr?.usage !== undefined ? { usage: cr.usage } : {}),
+              ...(cr?.details !== undefined ? { details: cr.details } : {}),
             },
           };
+        }
 
         // 分支变化（宿主合成）：客户端据此重载历史，事件本身不带消息列表。
         case 'session_branch':
@@ -387,9 +409,13 @@ export function createSessionProjector(): SessionProjector {
             },
           };
 
-        // 平台内部事件：master 消费（同步 sessions.title），不进客户端流。
+        // 会话标题变化：master 仍负责同步 sessions.title；对客户端只暴露最小载荷
+        // `{ name }`（不带 pi 事件其它内部字段），让会话页 / 列表 / 浏览器标题实时更新。
         case 'session_info_changed':
-          return null;
+          return {
+            name: 'session_info_changed',
+            data: { name: typeof raw.name === 'string' ? raw.name : null },
+          };
 
         // 插件事件：路由与限流在入口侧，不归投影。
         case 'plugin_event':
