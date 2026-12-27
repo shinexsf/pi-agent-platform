@@ -19,6 +19,7 @@ import { getPluginSnapshot, uploadSingleExtension, extractExtensionNames, readSe
 import { pluginActionSnapshot } from '../host-api-impl.js';
 import { initModelRegistry, getInitializedRuntime, refreshModelRegistry } from '../model-registry.js';
 import { childLogger } from '@pi-agent-platform/core';
+import { readServerConfig, patchServerConfig } from '../services/server-config.js';
 import {
   McpCatalogError,
   createMcpServer,
@@ -216,12 +217,6 @@ function defaultAgentDir(): string {
   const home = process.env.HOME ?? process.env.USERPROFILE ?? process.env.HOMEPATH ?? '.';
   const sep = home.includes('\\') ? '\\' : '/';
   return `${home}${sep}.pi${sep}agent`;
-}
-
-function serverConfigPath(): string {
-  const home = process.env.HOME ?? process.env.USERPROFILE ?? process.env.HOMEPATH ?? '.';
-  const sep = home.includes('\\') ? '\\' : '/';
-  return `${home}${sep}.pi${sep}server${sep}config.json`;
 }
 
 function stripFrontmatter(raw: string): string {
@@ -429,22 +424,15 @@ export function createConfigRouter(config: ServerConfig) {
   // 它来自 env（WORKSPACE_ROOT / 默认 ~/.pi/server/workspace），不落 config.json，
   // 所以 PUT 时会剔除，避免被写进配置文件变成第二份真相。
   router.get('/server', async (c) => {
-    const configPath = serverConfigPath();
-    const serverConfig = await readJson<ServerDefaultsConfig>(configPath);
-    return c.json({ ...(serverConfig ?? {}), workspaceRoot: config.workspaceRoot });
+    const serverConfig = await readServerConfig();
+    return c.json({ ...serverConfig, workspaceRoot: config.workspaceRoot });
   });
 
   // PUT /api/config/server
   router.put('/server', async (c) => {
     const body = (await c.req.json()) as ServerDefaultsConfig;
-    const { workspaceRoot: _runtimeWorkspaceRoot, ...persistable } = body;
-    const configPath = serverConfigPath();
-
-    // Merge with existing config
-    const existing = await readJson<ServerDefaultsConfig>(configPath) ?? {};
-    const merged = { ...existing, ...persistable };
-
-    await writeJson(configPath, merged);
+    // 浅合并（剥离 workspaceRoot）；与 host.serverConfig.patch 共用同一实现。
+    await patchServerConfig(body);
     return c.json({ ok: true });
   });
 

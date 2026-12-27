@@ -211,6 +211,14 @@ export interface MenuRegistration {
 
 export type PluginMenuParent = 'config';
 
+/**
+ * 插件页面的外壳策略（R1）：
+ * - `host`（默认）：套在平台管理页壳 AppShell 里（顶栏 + 抽屉）
+ * - `none`：整页渲染插件自己的组件，不套 AppShell；路由段与子路径全部归插件
+ *   （`<path>` 与 `<path>/*` 都进同一个插件页，同页子路径变化不 remount）
+ */
+export type PageChrome = 'host' | 'none';
+
 /** 页面挂载的父路径（`/im` 这类）；页面 DTO 原样透传给浏览器。 */
 
 /** 插件页面：菜单点击后渲染的内容；`directory: true` 时是纯目录节点（无路由/无组件）。 */
@@ -231,6 +239,11 @@ export interface PageRegistration {
    * 跨插件挂载只认这个路径字符串：父页不存在时前端把本页降级为一级项，不静默隐藏入口。
    */
   parent?: string;
+  /**
+   * 页面外壳（默认 `host`）。`none` = 无壳整页；子页面继承无壳（`parent` 指向无壳页
+   * 或其路由在该页路径之下），除非显式声明 `chrome: 'host'`。
+   */
+  chrome?: PageChrome;
 }
 
 /** 插件 HTTP 端点的请求视图（`path` 已剥掉 `/api/p/<key>` 前缀）。 */
@@ -563,11 +576,34 @@ export interface HostSessionSummaryLike {
   hasRow: boolean;
 }
 
-/** agent 配置能力面（只读为主；`update` 用于插件维护自己的配置块）。 */
+/** `host.agents.create` 入参（与 `POST /api/agents` 同一份契约：name / workspacePath / model 必需）。 */
+export interface PluginAgentCreateInput {
+  name: string;
+  workspacePath: string;
+  model: string;
+  description?: string;
+  thinkingLevel?: string;
+  config?: Record<string, unknown>;
+}
+
+/** agent 配置能力面（`update` 用于插件维护自己的配置块，`create` 走与 HTTP 同契约的系统创建）。 */
 export interface PluginAgentsApi {
   list(): Promise<Array<{ id: string; name: string; [key: string]: unknown }>>;
   get(agentId: string): Promise<Record<string, unknown> | null>;
   update(agentId: string, patch: Record<string, unknown>): Promise<void>;
+  /** 创建系统 agent（等价 `POST /api/agents`：建 workspace 目录、normalize config 后落库）。 */
+  create(input: PluginAgentCreateInput): Promise<Record<string, unknown>>;
+}
+
+/**
+ * `host.serverConfig` —— 读写 `~/.pi/server/config.json`（与 `GET/PUT /api/config/server` 同一份文件）。
+ *
+ * 典型用途：Launcher 安装时 `patch({ defaultRoute: '/launcher' })`；`patch` 是浅合并。
+ */
+export interface PluginServerConfigApi {
+  get(): Promise<Record<string, unknown>>;
+  /** 浅合并写入并返回合并后的配置（与 HTTP PUT 同语义；`workspaceRoot` 是运行时派生值，不落盘）。 */
+  patch(partial: Record<string, unknown>): Promise<Record<string, unknown>>;
 }
 
 /** 数据面：迁移登记 + 查询。读写都开放（插件完全可信）。 */
@@ -929,13 +965,15 @@ export interface PluginActionsApi {
   define(actions: Record<string, PluginActionDefinition>): void;
 }
 
-/** server 装载点的宿主（比通用宿主多四个注册面）。 */
+/** server 装载点的宿主（比通用宿主多四个注册面 + serverConfig 能力面）。 */
 export interface PluginServerHost extends PluginHost {
   readonly ui: PluginUiApi;
   readonly http: PluginHttpApi;
   readonly methods: PluginMethodsApi;
   /** 一份 handler → 五个暴露字段（反向 / service / tool / http）。 */
   readonly actions: PluginActionsApi;
+  /** 读写 `~/.pi/server/config.json`（与 `/api/config/server` 同一份）。 */
+  readonly serverConfig: PluginServerConfigApi;
 }
 
 
@@ -977,6 +1015,11 @@ export interface PageDefinition {
    * 这样既有正式页面，又不会和铃铛凑成两个同名入口。
    */
   nav?: boolean;
+  /**
+   * 页面外壳（默认 `host`）。`none` = 无壳整页（不套 AppShell，子路径通配 `<path>/*`）；
+   * 管理页菜单入口点击改为新窗口打开。子页面继承无壳（`parent` 指向无壳页或路由在其路径之下）。
+   */
+  chrome?: PageChrome;
 }
 
 /** 挂载点声明：槽位名取平台空间已定义的名字，或插件空间的 `<key>.<name>`。 */

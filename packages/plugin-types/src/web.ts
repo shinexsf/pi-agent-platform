@@ -47,6 +47,31 @@ export interface ToolCardHostExtras {
   };
 }
 
+/** 无壳/普通插件页面当前地址快照（`query` 已解析为键值对）。 */
+export interface PluginRouteSnapshot {
+  /** 页面根路径（不带 SPA `/web/` base），如 `/app-probe`。 */
+  basePath: string;
+  /** 当前完整路由路径（不带 `/web/` base），如 `/app-probe/tasks/42`。 */
+  path: string;
+  /** 相对 `basePath` 的子路径：根页面为 `''`，子路径以 `/` 开头（如 `/tasks/42`）。 */
+  subpath: string;
+  query: Record<string, string>;
+}
+
+/**
+ * 页面路由宿主（`host.route`）：平台把整段路由交给插件，并给最小地址原语。
+ *
+ * - 同页内子路径变化不会 remount；`subscribe(fn)` 在 popstate / 平台路由变化 / `go()` 时通知
+ * - `go` 与 `href` 自动带上 SPA base（`/web/`）与 `basePath`；hash 路由由插件自己监听 `hashchange`
+ */
+export interface PluginRouteHost extends PluginRouteSnapshot {
+  subscribe(fn: (route: PluginRouteSnapshot) => void): () => void;
+  /** 跳到相对 `basePath` 的子路径（可带 `?query`/`#hash`）；默认 pushState，`replace:true` 用 replaceState。 */
+  go(subpath?: string, options?: { replace?: boolean }): void;
+  /** 拼出可分享的完整浏览器地址（含 SPA base 与 `basePath`）。 */
+  href(subpath?: string): string;
+}
+
 /** 浏览器侧宿主能力。 */
 /** R12 用户消息气泡渲染器拿到的消息快照（普通 JSON，非响应式）。 */
 export interface PluginUserMessageBubbleSnapshot {
@@ -189,7 +214,12 @@ export interface PluginWebHost {
    * 其它挂载点（工具卡 / composer 槽位 / 页面等）为 undefined。
    */
   readonly sidebar?: PluginSidebarSurfaceContext;
-    /** 工具卡片专属能力；非卡片挂载点下为 `undefined`。 */
+  /**
+   * 页面路由上下文（页面挂载点提供；非页面挂载点为 `undefined`）。
+   * 无壳页至少提供 `basePath` / `path` / `subpath` / `query` + `subscribe` / `go` / `href`。
+   */
+  readonly route?: PluginRouteHost;
+  /** 工具卡片专属能力；非卡片挂载点下为 `undefined`。 */
   toolCard?: ToolCardHostExtras;
   /**
    * 消息渲染器专属上下文；只在 R12 messageRenderer 挂载点提供。

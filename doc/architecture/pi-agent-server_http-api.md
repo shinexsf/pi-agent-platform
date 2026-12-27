@@ -120,7 +120,7 @@ interface SessionContextDTO {
 | `/api/plugins/reload` | GET | 强制重读 registry 快照（registry 变更也会被 `fs.watch` 自动失效） |
 | `/api/plugins/<key>` | GET | **单插件详情**：`{ detail: { plugin, entryPoints, manifestPath, registryEntry } }`（无 `dependencies`）；`<key>` = `piServer.key`，未知 → 404 |
 | `/api/plugins/<key>/extensions` | GET | 统一运行期注册中心单插件完整贡献：`{ pluginId, key, loaded, extensions: { menus, pages, headerActions, sessionHeaderActions, routes, surfaces, toolCards, messageRenderers, rejected[], registerError? }, interop: { topics, services }, actions: PluginActionDTO[], reverseMethods: string[], static: { facets, declaredFacets, loadedFacets, skillPaths, entryPoints, workerPath?, extensionPath?, actionDescriptors[] } \| null, declared: { worker?, extension?, errors? }, rejected[], registerError? }`；未装载返回空集合（不 404）。worker/extension 真实运行期注册采集不到（详情页提示运行后看会话资源），`declared` 只是可选 `describe()` 静态声明 |
-| `/api/extensions` | GET | **全局**注册项聚合（**只 global scope**）：`{ pages[], headerActions[], surfaces[], menus[], disabledByFlag, revs }`。`pages` 已摊平导航字段（`pluginId` / `key` 与页面字段同级；纯目录节点 `directory: true`、`entry: ""`）；`headerActions` = `{ pluginId, key, ...def }`（统一 `ToolbarActionDefinition`：`kind` / `path?` / `component?` / `items?` / `order?` / `compact?` / `badge?`）；`surfaces` 只含**插件空间**槽位（`scope: global`），每项带服务端生成的 `url`；`menus` 为兼容旧客户端保留；`revs` 是插件 id → `web/` 内容版本串 |
+| `/api/extensions` | GET | **全局**注册项聚合（**只 global scope**）：`{ pages[], headerActions[], surfaces[], menus[], disabledByFlag, revs }`。`pages` 已摊平导航字段（`pluginId` / `key` 与页面字段同级；含服务端解析后的 `chrome: 'host' \| 'none'`——子页按 `parent`/路径继承无壳；纯目录节点 `directory: true`、`entry: ""`）；`headerActions` = `{ pluginId, key, ...def }`（统一 `ToolbarActionDefinition`：`kind` / `path?` / `component?` / `items?` / `order?` / `compact?` / `badge?`）；`surfaces` 只含**插件空间**槽位（`scope: global`），每项带服务端生成的 `url`；`menus` 为兼容旧客户端保留；`revs` 是插件 id → `web/` 内容版本串 |
 | `/api/extensions/reload` | GET / POST | 重装插件运行期（`pi-server plugin reload`）；不重启 server |
 | `/api/sessions/:id/plugins` | GET | 会话级解析结果：`{ disabledByFlag, placeholder?, plugins: PluginEntryDTO[] }`（仅 `enabled` 插件）；占位会话（无行）返回全部 active 插件 |
 | `/api/sessions/:id/extensions` | GET | 会话级注册项（**只 session scope**）：`{ surfaces[], toolCards[], headerActions[], messageRenderers[], disabled, disabledByFlag, placeholder?, revs }`；`surfaces` 仅平台空间 `chat.sidebar.right`（不泄漏 global 插件空间），`headerActions` 为 session 顶栏动作（含 `kind:'custom'`），`messageRenderers` 为 R12 消息渲染器（target `user-bubble` / `user-images` / `user-files` / `system-event` / `custom-message`），每项为摊平形状 `{ pluginId, key, ...def }`（含 `activation`）；按该会话 enabled 插件 + `activation:"always"` 过滤（`disabled` 不含因 always 可见的插件）；占位会话返回全部 active 插件的会话级注册项 |
@@ -198,8 +198,8 @@ interface SessionContextDTO {
 | `/api/config/models/test` | POST | 测试模型连接 |
 | `/api/config/settings` | GET | 获取全局设置 |
 | `/api/config/settings` | PUT | 更新全局设置 |
-| `/api/config/server` | GET | 获取服务器默认配置（~/.pi/server/config.json）|
-| `/api/config/server` | PUT | 更新服务器默认配置 |
+| `/api/config/server` | GET | 获取服务器默认配置（`~/.pi/server/config.json`；额外带运行时派生的 `workspaceRoot`，不落盘）；常见字段 `defaultRoute`（`/` 默认入口，未设置回退 `/agents`）|
+| `/api/config/server` | PUT | 浅合并更新服务器默认配置（剔除 `workspaceRoot`；与插件 `host.serverConfig.patch()` 共用同一实现） |
 | `/api/config/skills` | GET | 列出 skills（**用户目录** `~/.pi/agent/skills`；不含平台随包 skill） |
 | `/api/config/skills/:name` | GET/PUT/DELETE | 读取/更新/删除 skill |
 | `/api/config/prompts` | GET | 列出 prompts |

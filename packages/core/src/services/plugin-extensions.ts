@@ -370,6 +370,9 @@ function registerPage(pluginId: string, def: PageRegistration): Disposer {
     return reject(pluginId, 'page', def.id, 'entry 必须是文件名');
   }
   if (def.directory && typeof def.path !== 'string') return reject(pluginId, 'page', def.id, 'directory 必须有 path');
+  if (def.chrome !== undefined && def.chrome !== 'host' && def.chrome !== 'none') {
+    return reject(pluginId, 'page', def.id, `chrome 只能是 host/none，收到 ${String(def.chrome)}`);
+  }
   const pageIconErr = validateIconRef(entryFor(pluginId).dir, (def as PageRegistration & { icon?: unknown }).icon, 'icon');
   if (pageIconErr) return reject(pluginId, 'page', def.id, pageIconErr);
   if (pageIds.has(def.id)) return reject(pluginId, 'page', def.id, '页面 id 已被其他插件占用');
@@ -791,7 +794,7 @@ function warnOnce(id: string, key: string, message: string): void {
  *
  * 两组面都是**正式契约**（都在 `plugin-types` 里声明）：
  * - 能力面：`sessions` / `agents` / `db` / `lifecycle` / `bus` / `services` / `actions` /
- *   `attachments` + `events` 出口 + `dataDir`
+ *   `attachments` / `serverConfig` + `events` 出口 + `dataDir`
  * - 注册面：`ui` / `http` / `methods`（v2 写法）与 `global.*` / `session.*`（同义注册入口）
  */
 function buildHost(plugin: LoadedPlugin, phase: 'register' | 'init'): PluginHost & {
@@ -817,6 +820,10 @@ function buildHost(plugin: LoadedPlugin, phase: 'register' | 'init'): PluginHost
   http: { route(def: RouteRegistration): Disposer };
   methods: { handle(name: string, handler: ReverseMethodHandlerWithoutSession): Disposer };
   actions: { define(defs: Record<string, PluginActionDefinition>): void };
+  serverConfig: {
+    get(): Promise<Record<string, unknown>>;
+    patch(partial: Record<string, unknown>): Promise<Record<string, unknown>>;
+  };
   attachments: {
     upload(input: {
       sessionId: string;
@@ -875,6 +882,9 @@ function buildHost(plugin: LoadedPlugin, phase: 'register' | 'init'): PluginHost
       if (!def.directory && (typeof def.component !== 'string' || !def.component)) {
         return reject(id, 'page', def.path, '非目录页面必须给 component');
       }
+      if (def.chrome !== undefined && def.chrome !== 'host' && def.chrome !== 'none') {
+        return reject(id, 'page', def.path, `chrome 只能是 host/none，收到 ${String(def.chrome)}`);
+      }
       const pageIconErr = validateIconRef(dir, def.icon, 'icon');
       if (pageIconErr) return reject(id, 'page', def.path, pageIconErr);
       // 组件名即页面 id：`/im/channels` → 页面 id 由插件内部 key + 路径派生，避免跨插件撞车。
@@ -885,6 +895,7 @@ function buildHost(plugin: LoadedPlugin, phase: 'register' | 'init'): PluginHost
         path: def.path,
         ...(def.directory ? { directory: true } : {}),
         ...(typeof def.parent === 'string' && def.parent ? { parent: def.parent } : {}),
+        ...(def.chrome ? { chrome: def.chrome } : {}),
       });
       if (pageDisposer === noopDisposer) return pageDisposer;
       // `nav: false` = 只登记路由，不占导航项（入口在别处，例如顶栏动作面板里的「查看全部」）
@@ -970,6 +981,11 @@ function buildHost(plugin: LoadedPlugin, phase: 'register' | 'init'): PluginHost
         host.agents.update(agentId, patch as never);
         return Promise.resolve();
       },
+      create: async (input) => host.agents.create(input as never) as unknown as Record<string, unknown>,
+    },
+    serverConfig: {
+      get: () => host.serverConfig.get(),
+      patch: (partial) => host.serverConfig.patch(partial),
     },
     db: {
       migrate(name, ddl) {
@@ -1656,6 +1672,43 @@ export interface GlobalPageItem extends PageRegistration {
   parent?: string;
 }
 
+/**
+ * 解析页面最终外壳（缺省 `host`）：
+ * - 显式 `chrome:'none'` / `chrome:'host'` 优先
+ * - 否则继承：`parent` 指向无壳页，或自身路由落在某个无壳页路径之下 → `none`
+ */
+function resolvePageChromes(pages: GlobalPageItem[]): void {
+  const pageByPath = new Map<string, GlobalPageItem>();
+  for (const page of pages) {
+    if (page.path && !page.directory) pageByPath.set(page.path, page);
+  }
+  const noneRoots = new Set<string>();
+  for (const page of pages) {
+    if (page.chrome === 'none' && page.path && !page.directory) noneRoots.add(page.path);
+  }
+  const visiting = new Set<string>();
+  const effective = (page: GlobalPageItem): 'host' | 'none' => {
+    if (page.chrome === 'host' || page.chrome === 'none') return page.chrome;
+    if (visiting.has(page.id)) return 'host';
+    visiting.add(page.id);
+    try {
+      if (page.parent && page.parent.startsWith('/')) {
+        const parentPage = pageByPath.get(page.parent);
+        if (parentPage && effective(parentPage) === 'none') return 'none';
+      }
+      if (page.path) {
+        for (const root of noneRoots) {
+          if (root !== '/' && page.path.startsWith(`${root}/`)) return 'none';
+        }
+      }
+      return 'host';
+    } finally {
+      visiting.delete(page.id);
+    }
+  };
+  for (const page of pages) page.chrome = effective(page);
+}
+
 export function listGlobalPageItems(): GlobalPageItem[] {
   const out: GlobalPageItem[] = [];
   for (const [pluginId, entry] of store) {
@@ -1681,6 +1734,7 @@ export function listGlobalPageItems(): GlobalPageItem[] {
       });
     }
   }
+  resolvePageChromes(out);
   out.sort(
     (a, b) =>
       (a.order ?? Number.MAX_SAFE_INTEGER) - (b.order ?? Number.MAX_SAFE_INTEGER) ||

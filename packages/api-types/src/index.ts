@@ -411,6 +411,8 @@ export interface RegistryPageDTO extends PageRegistration {
   order?: number;
   /** 父页面路径（`/im`）或旧的静态父模块名（`config`）。 */
   parent?: string;
+  /** 页面外壳（服务端已按 `parent`/路径继承无壳解析）：`host` 默认 / `none` 无壳整页。 */
+  chrome?: 'host' | 'none';
 }
 
 /**

@@ -33,12 +33,13 @@ import ProviderEditorView from './views/config/ProviderEditorView.vue';
 import ResourceEditorView from './views/config/ResourceEditorView.vue';
 import AgentEditorView from './views/agents/AgentEditorView.vue';
 import TemplatesView from './views/templates/TemplatesView.vue';
-import { refreshPluginPages, syncPluginRoutes } from './plugins/pages';
+import DefaultEntryView from './views/DefaultEntryView.vue';
+import { initPluginRoutes } from './plugins/pages';
 import { installNavigator } from './router-navigate';
 
 // Step 1: base routes（一级导航由 `components/layout/nav-tree.ts` 从 meta 读取）
 const baseRoutes = [
-  { path: '/', redirect: '/agents' },
+  { path: '/', name: 'default-entry', component: DefaultEntryView, meta: {} },
   {
     path: '/agents',
     component: AgentsListView,
@@ -174,7 +175,7 @@ routerRef.router = router;
 installNavigator((path) => void router.push(path));
 installRouteTransitions(router);
 // 插件页面（导航 + 路由）来自 server 注册表，启动时拉一次（失败就空导航，不阻塞启动）。
-void refreshPluginPages().then(() => syncPluginRoutes(router));
+void initPluginRoutes(router);
 
 const app = createApp(App);
 app.use(createPinia());

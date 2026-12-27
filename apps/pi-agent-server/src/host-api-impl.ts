@@ -24,6 +24,9 @@ import {
 } from '@pi-agent-platform/core';
 import { forkSession } from './services/session-fork.js';
 import type Database from 'better-sqlite3';
+import fs from 'node:fs/promises';
+import { normalizeAgentConfig } from '@pi-agent-platform/shared-types';
+import { patchServerConfig, readServerConfig } from './services/server-config.js';
 
 const logger = childLogger('host-api');
 
@@ -45,6 +48,9 @@ export interface HostApiDeps {
       id: string,
       patch: Partial<Omit<import('@pi-agent-platform/shared-types').AgentDTO, 'id' | 'createdAt'>>,
     ): import('@pi-agent-platform/shared-types').AgentDTO | undefined;
+    create(
+      input: Omit<import('@pi-agent-platform/shared-types').AgentDTO, 'id' | 'createdAt' | 'updatedAt'>,
+    ): import('@pi-agent-platform/shared-types').AgentDTO;
   };
 }
 
@@ -390,6 +396,39 @@ export function createHostApi(deps: HostApiDeps): HostApi {
         const updated = deps.agentRepo.update(agentId, patch);
         if (!updated) throw new Error(`agent not found: ${agentId}`);
       },
+      async create(input) {
+        // 与 POST /api/agents 同一份契约：name / workspacePath / model 必需；
+        // workspace 目录不存在时创建（否则建得出来但开会话 400）；config 写路径 normalize。
+        if (
+          !input ||
+          typeof input.name !== 'string' ||
+          !input.name ||
+          typeof input.workspacePath !== 'string' ||
+          !input.workspacePath ||
+          typeof input.model !== 'string' ||
+          !input.model
+        ) {
+          throw new Error('Missing required fields: name, workspacePath, model');
+        }
+        try {
+          await fs.mkdir(input.workspacePath, { recursive: true });
+        } catch (err) {
+          throw new Error(`Cannot create workspace directory: ${(err as Error).message}`);
+        }
+        return deps.agentRepo.create({
+          name: input.name,
+          description: input.description,
+          workspacePath: input.workspacePath,
+          model: input.model,
+          thinkingLevel: input.thinkingLevel,
+          config: input.config ? normalizeAgentConfig(input.config) : input.config,
+        });
+      },
+    },
+
+    serverConfig: {
+      get: () => readServerConfig(),
+      patch: (partial) => patchServerConfig(partial),
     },
 
     lifecycle: {

@@ -9,7 +9,7 @@
  * 二级菜单（D3）：平铺，全部展开。
  */
 import { computed, onBeforeUnmount, watch } from 'vue';
-import { useRoute } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import PluginIcon from '../ui/PluginIcon.vue';
 import { useNavTree, type NavNode, isWithin } from './nav-tree';
 import { useIsCompact, useIsDesktop } from '../../composables/useMediaQuery';
@@ -20,6 +20,7 @@ const emit = defineEmits<{
 }>();
 
 const route = useRoute();
+const router = useRouter();
 const { nodes } = useNavTree();
 const isDesktop = useIsDesktop();
 const isCompact = useIsCompact();
@@ -48,6 +49,13 @@ function close(): void {
   // 桌面端抽屉常驻，不关闭
   if (isDesktop.value) return;
   emit('update:open', false);
+}
+
+/** 无壳页（chrome:'none'）入口：新窗口打开（用 router.resolve 带 /web base，不走 SPA push）。 */
+function openNewWindow(path: string, event?: MouseEvent): void {
+  event?.preventDefault();
+  window.open(router.resolve(path).href, '_blank', 'noopener');
+  close();
 }
 
 function onKeydown(event: KeyboardEvent): void {
@@ -106,6 +114,20 @@ onBeforeUnmount(() => {
             <PluginIcon :icon="node.icon ?? 'folder'" :plugin-key="node.pluginKey" :size="17" />
             <span class="drawer-item-label">{{ node.label }}</span>
           </div>
+          <a
+            v-else-if="node.newWindow"
+            class="drawer-item drawer-item--top"
+            :class="{ 'is-active': isNodeActive(node) }"
+            :href="router.resolve(node.path).href"
+            target="_blank"
+            rel="noopener"
+            :title="`新窗口打开：${node.label}`"
+            @click="openNewWindow(node.path, $event)"
+          >
+            <PluginIcon :icon="node.icon ?? 'agents'" :plugin-key="node.pluginKey" :size="17" />
+            <span class="drawer-item-label">{{ node.label }}</span>
+            <span class="drawer-item-external" aria-hidden="true">↗</span>
+          </a>
           <router-link
             v-else
             class="drawer-item drawer-item--top"
@@ -120,18 +142,33 @@ onBeforeUnmount(() => {
           </router-link>
 
           <template v-if="node.children.length > 0">
-            <router-link
-              v-for="leaf in childrenOf(node)"
-              :key="leaf.path"
-              class="drawer-item drawer-item--leaf"
-              :class="{ 'is-active': isLeafActive(leaf.path) }"
-              :to="leaf.path"
-              :aria-current="isLeafActive(leaf.path) ? 'page' : undefined"
-              @click="close"
-            >
-              <PluginIcon v-if="leaf.icon" :icon="leaf.icon" :plugin-key="leaf.pluginKey" :size="14" />
-              <span class="drawer-item-label">{{ leaf.label }}</span>
-            </router-link>
+            <template v-for="leaf in childrenOf(node)" :key="leaf.path">
+              <a
+                v-if="leaf.newWindow"
+                class="drawer-item drawer-item--leaf"
+                :class="{ 'is-active': isLeafActive(leaf.path) }"
+                :href="router.resolve(leaf.path).href"
+                target="_blank"
+                rel="noopener"
+                :title="`新窗口打开：${leaf.label}`"
+                @click="openNewWindow(leaf.path, $event)"
+              >
+                <PluginIcon v-if="leaf.icon" :icon="leaf.icon" :plugin-key="leaf.pluginKey" :size="14" />
+                <span class="drawer-item-label">{{ leaf.label }}</span>
+                <span class="drawer-item-external" aria-hidden="true">↗</span>
+              </a>
+              <router-link
+                v-else
+                class="drawer-item drawer-item--leaf"
+                :class="{ 'is-active': isLeafActive(leaf.path) }"
+                :to="leaf.path"
+                :aria-current="isLeafActive(leaf.path) ? 'page' : undefined"
+                @click="close"
+              >
+                <PluginIcon v-if="leaf.icon" :icon="leaf.icon" :plugin-key="leaf.pluginKey" :size="14" />
+                <span class="drawer-item-label">{{ leaf.label }}</span>
+              </router-link>
+            </template>
           </template>
         </template>
       </nav>
@@ -235,6 +272,12 @@ onBeforeUnmount(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.drawer-item-external {
+  margin-left: auto;
+  font-size: 0.7rem;
+  opacity: 0.65;
 }
 
 

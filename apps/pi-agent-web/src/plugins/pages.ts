@@ -46,6 +46,20 @@ export function navPages(): RegistryPageDTO[] {
 
 const PREFIX = 'plugin-page:';
 
+let initialSync: Promise<void> | null = null;
+let initialSyncRouter: Router | null = null;
+
+/**
+ * 冷启动初始化：拉全局注册表并登记插件路由（幂等，返回同一 promise）。
+ * `/` 默认入口页也要等它完成，否则 defaultRoute 指向无壳插件页时路由还没登记。
+ */
+export function initPluginRoutes(router: Router): Promise<void> {
+  if (initialSync && initialSyncRouter === router) return initialSync;
+  initialSyncRouter = router;
+  initialSync = refreshPluginPages().then(() => syncPluginRoutes(router));
+  return initialSync;
+}
+
 /**
  * 把插件的真实路径登记进路由（`/im/channels` 这类）。
  *
@@ -63,12 +77,23 @@ export function syncPluginRoutes(router: Router): void {
     if (page.directory) continue;
     const path = pluginPagePath(page);
     if (taken.has(path)) continue;
+    const chrome = page.chrome === 'none' ? 'none' : 'host';
+    // 无壳页：根路径 + 任意子路径都进同一个插件页（同页子路径变化不 remount，由 PluginPageView 复用实例）。
+    const routePath = chrome === 'none' ? `${path}/:rest(.*)*` : path;
     taken.add(path);
+    taken.add(routePath);
     router.addRoute({
-      path,
+      path: routePath,
       name: `${PREFIX}${page.key}:${page.id}`,
       component: () => import('../views/PluginPageView.vue'),
-      meta: { fullWidth: true, pluginId: page.pluginId, key: page.key, pageId: page.id },
+      meta: {
+        fullWidth: true,
+        pluginId: page.pluginId,
+        key: page.key,
+        pageId: page.id,
+        chrome,
+        pluginBasePath: path,
+      },
     });
   }
 

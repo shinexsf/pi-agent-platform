@@ -92,6 +92,9 @@ export default {
     // R1 页面：菜单与路由一次注册（菜单由路由推出，不要分别注册）
     host.ui.page({ path: '/im/channels', label: 'IM 渠道', icon: 'im', component: 'channels', order: 10 });
 
+    // R1 无壳页面：chrome:'none' = 整页渲染插件壳（不套 AppShell），路由段 <path>/* 都归它
+    host.ui.page({ path: '/my-app', label: '我的 APP', icon: 'asset:icon.svg', component: 'app', chrome: 'none', nav: true });
+
     // 只登记路由、不占导航项（入口在别处，例如顶栏面板里的「查看全部」）
     host.ui.page({ path: '/im/all', label: 'IM', icon: 'im', component: 'all', nav: false });
 
@@ -278,6 +281,32 @@ export function mount(el, host) {
 - **平台仍提供**外层 `.message-user` 行和悬停「回到这里」按钮；插件只替换气泡主体；多个插件注册同一 target 只激活 `order` 最小的那个
 - 校验规则：`id/target/entry` 必填、`web/<entry>.js` 必须存在、`activation ∈ plugin|always`；非法进 `rejected`（`messageRenderer`）；`activation` 语义与其它会话级扩展点一致
 
+### 2.4.2 无壳页面与 `host.route`（`chrome: 'none'`）
+
+`ui.page` 的 `chrome?: 'host' | 'none'`（默认 `'host'`）决定页面壳：
+
+- `'host'`：管理页内页面（套 AppShell 顶栏 + 抽屉），`nav: true` 的入口是 SPA 跳转
+- `'none'`：无壳整页（不套 AppShell），平台把 `<path>` 与 `<path>/*` 整段路由交给插件；`nav: true` 时管理页抽屉仍显示入口，但点击**新窗口打开**（`window.open(router.resolve(path).href)`）。子页面继承无壳：`parent` 指向无壳页，或自身 path 在某个无壳页路径之下（显式 `chrome:'host'` 可覆盖）
+
+插件 web 入口的 `mount(el, host)` 在页面挂载点会拿到 `host.route`：
+
+```ts
+interface PluginRouteHost {
+  readonly basePath: string   // 页面根路径（不带 /web base），如 '/my-app'
+  readonly path: string       // 当前完整路由路径，如 '/my-app/tasks/42'
+  readonly subpath: string    // 相对 basePath：'' 或 '/tasks/42'
+  readonly query: Record<string, string>
+  subscribe(fn: (route: PluginRouteSnapshot) => void): () => void // popstate / 平台路由变化 / go() 时通知；不 remount
+  go(subpath?: string, options?: { replace?: boolean }): void      // 拼好 SPA base + basePath 后 pushState/replaceState 并通知
+  href(subpath?: string): string                                  // 可分享 URL（含 /web base）
+}
+```
+
+- 同页内子路径变化**不会重新 mount**：插件状态保留，平台只更新 `host.route` 并通知 `subscribe` 回调
+- 插件内部路由自选：`host.route.go(...)` / 自己 `history.pushState` + `popstate`，或 hash（自己监听 `hashchange`）；刷新/直链可用（`/web/*` SPA fallback）
+- 平台只给整页容器 + 路由段 + 当前地址 + 宿主服务（`api` / `theme` / `log` / `ui`）；不提供 router 对象/组件库/共享框架
+- 要挂到管理页（例如设置扩展）仍然声明普通 `ui.page({ path: '/config/my-app', parent: 'config', ... })`（默认 `chrome:'host'`）
+
 ### 2.5 `web/index.js` + `web/*.js` —— UI 注册与浏览器组件
 
 `web/` facet 分两段执行：
@@ -386,27 +415,28 @@ for (const s of mine) {
 
 | 宿主 | 提供方 | 能用什么 |
 |---|---|---|
-| **Server host** | `server/index.js init(host)` 与 `web/index.js register(host)`（都在 server 进程） | 8 个能力面 + `events` 告警占位 + `dataDir` + 注册面 `ui` / `http` / `methods`（`web register` 阶段 `http.route` 被拒） |
+| **Server host** | `server/index.js init(host)` 与 `web/index.js register(host)`（都在 server 进程） | 8 个能力面 + `serverConfig` + `events` 告警占位 + `dataDir` + 注册面 `ui` / `http` / `methods`（`web register` 阶段 `http.route` 被拒） |
 | **Worker bridge host** | `worker/index.js init({ bridge, log })` | 只有 `{ bridge, log }`；bridge：`emit` / `log` / `registerMethod` / `call`；没有 db / bus / services / dataDir 等能力面；需要时让 server facet 提供反向方法，用 `bridge.call` 调 |
 | **Extension bridge** | `extension/index.js init(pi, { bridge })` | pi 原生 API（工具 / 命令 / 钩子）+ `{ bridge }`（同上四个方法）；同样没有能力面 / dataDir |
-| **Browser host** | `web/<component>.js mount(el, host)` | `pluginId` / `key` / `sessionId` / `data` / `api` / `ui` / `toolCard?` / `messageRenderer?` / `theme` / `log` |
+| **Browser host** | `web/<component>.js mount(el, host)` | `pluginId` / `key` / `sessionId` / `data` / `api` / `ui` / `route?`（页面挂载点）/ `toolCard?` / `messageRenderer?` / `theme` / `log` |
 
 **Server / web register 的 host（8 个能力面 + 1 出口 + 1 目录）**
 
 | 面 | 方法 |
 |---|---|
 | `sessions` | `call` · `get` · `list` · `status` · `hasRow` · `subscribe` · **`ensure`** · **`systemEvent`** · 管理：`detail` · `find` · `update` · `restart` · **树与 fork：`tree` · `navigate` · `fork`** |
-| `agents` | `list` · `get` · `update(id, patch)` |
+| `agents` | `list` · `get` · `update(id, patch)` · **`create(input)`**（与 `POST /api/agents` 同契约：`name` / `workspacePath` / `model` 必需；建 workspace 目录 + normalize `config`，返回 `AgentDTO`） |
 | `db` | `migrate(name, ddl)` · `query(sql, params?)`（读写都开放，走审计日志）。**默认不要用它建表/存插件数据：优先 `host.dataDir` 自管；确有特殊需求才 `migrate` 建带前缀表（README 写明理由）** |
 | `lifecycle` | `onSessionCreated(fn)` · `onSessionDisposed(fn)` · `runtime()`（运行态快照，**纯数据不是句柄**） |
 | `bus` | `declare(topic, { declaredBy })` · `publish` · `publishAndWait` · `subscribe` · `topics()` —— 插件间广播（0..n、无业务返回值），前缀必须是本插件 key |
 | `services` | `provide(name, fn)` · `call(name, payload)` · `list()` · `namespaces()` —— 插件间定向调用（恰好 1 个提供者、返回业务数据、错误外抛、无会话上下文） |
 | `actions` | `define({ '<action>': { params, handler, reverse?, scope?, service?, tool?, http? } })` —— 一份 handler，四个投影（见 §3.0） |
 | `attachments` | `upload({sessionId, bytes, mimeType, filename?})` · `resolvePath(sessionId, name)` —— 附件存取，不给 store 句柄 |
+| `serverConfig` | `get()` · `patch(partial)` —— 读写 `~/.pi/server/config.json`（与 `GET/PUT /api/config/server` 同一份文件；`patch` 浅合并并返回合并结果，`workspaceRoot` 不落盘） |
 | `events`（出口） | `emit(name, data)` —— 仅 worker 侧可用；server 侧调用只记 warn |
 | `dataDir` | 插件私有可写目录绝对路径（`plugin-data/<id>`，已创建）；**插件数据的默认去处**（状态/台账/缓存都放这里，自己维护文件）；不要写 `dir`；无特殊需求不要在平台库建表 |
 | 注册面 `ui` / `http` / `methods` | `ui.page` / `slot` / `headerAction` / `toolCard`；`http.route`；`methods.handle`（反向方法）；旧写法 `global.*` / `session.*` 仍可用 |
-| `ui`（浏览器侧，`PluginWebHost`，所有挂载点通用） | `navigate(path)` · `toast` · `sheet` · `openSidebar(target, payload?)`（跨插件；仅会话页有效；返回 `Promise<{ok,reason?,message?}>`，失败平台自动弱提示）；浏览器 host 另有 `data.subscribe`（仅下行，无 emit）、`api.get/post/put/del/blob`、`theme.get/subscribe`、`log`、`sidebar`（仅 sidebar 面板上下文 `surfaceId/payload/activationKey`）、toolCard 专属 `call/subscribe/shell`、messageRenderer 专属 `snapshot` |
+| `ui`（浏览器侧，`PluginWebHost`，所有挂载点通用） | `navigate(path)` · `toast` · `sheet` · `openSidebar(target, payload?)`（跨插件；仅会话页有效；返回 `Promise<{ok,reason?,message?}>`，失败平台自动弱提示）；浏览器 host 另有 `data.subscribe`（仅下行，无 emit）、`api.get/post/put/del/blob`、`theme.get/subscribe`、`log`、`route?`（页面挂载点：`basePath/path/subpath/query/subscribe/go/href`）、`sidebar`（仅 sidebar 面板上下文 `surfaceId/payload/activationKey`）、toolCard 专属 `call/subscribe/shell`、messageRenderer 专属 `snapshot` |
 
 **Worker / extension bridge 的方法**
 
@@ -526,7 +556,7 @@ const n = await host.services.call('notifications.unread', {});
 
 | 约束对象 | 该不该硬 | 现状 |
 |---|---|---|
-| 能力面（能拿到什么） | 硬：少、带类型、带版本 | server / web register host 8 个面 + `dataDir`；worker / extension bridge；浏览器 `PluginWebHost`；vendored 类型 |
+| 能力面（能拿到什么） | 硬：少、带类型、带版本 | server / web register host 8 个面 + `serverConfig` + `dataDir`；worker / extension bridge；浏览器 `PluginWebHost`（含页面 `route`）；vendored 类型 |
 | 生命周期（何时存在） | 硬：作者能依赖才能做产品 | 装载/卸载四步、`?v=` 破 ESM 缓存 |
 | 资源回收（干了什么） | **该硬，目前半自愿** | 注册面有 disposer 账本；`mount()` 里的 DOM / 样式 / 监听只能靠插件返回的清理函数 |
 | 构图形态（长什么样） | 软 | 槽位只给容器，画什么由插件决定 |
@@ -684,7 +714,7 @@ REST：
 
 **约定**
 
-- **facet 宿主边界**：server / web register 拿完整 8 能力面 + `events` 出口 + `dataDir`；worker `init({ bridge, log })`；extension `init(pi, { bridge })`；浏览器 `PluginWebHost`。worker/extension 需要 server 能力或写 `dataDir` 一律走 `bridge.call` 反调 server facet。
+- **facet 宿主边界**：server / web register 拿完整 8 能力面 + `serverConfig` + `events` 出口 + `dataDir`；worker `init({ bridge, log })`；extension `init(pi, { bridge })`；浏览器 `PluginWebHost`。worker/extension 需要 server 能力或写 `dataDir` 一律走 `bridge.call` 反调 server facet。
 - **注册时机**：只在 `init()` / `register()` 注册，不做运行期动态注册；顶层零副作用（约定，不再有机械断言）。
 - **状态与 reload**：跨 reload 状态放 `dataDir` / DB / `sessions`；反向 handler 幂等、可重建；reload/disable 视为 server facet 重启；已运行 worker 保持旧快照，期间反向调用失败按可恢复错误处理。
 - **describe()**：可选、无参、无副作用、不依赖 pi/bridge、可 JSON 序列化；与 init 共用声明常量；只是展示元数据，不参与装载决策、不替代真实注册。

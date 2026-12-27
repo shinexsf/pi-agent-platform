@@ -26,6 +26,8 @@ export interface NavLeaf {
   icon?: string;
   /** 图标来自插件页面时的插件 key（`asset:` 图标要用它拼 `/plugins/<key>/web/...`）。 */
   pluginKey?: string;
+  /** true = 无壳页（chrome:'none'）入口：点击必须新窗口打开，不能 SPA 跳转。 */
+  newWindow?: boolean;
 }
 
 export interface NavNode {
@@ -37,6 +39,8 @@ export interface NavNode {
   mobileHidden: boolean;
   /** true = 纯目录一级节点（无路由；AppDrawer 渲染为分组，不渲染 router-link）。 */
   directory?: boolean;
+  /** true = 无壳页（chrome:'none'）入口：点击必须新窗口打开，不能 SPA 跳转。 */
+  newWindow?: boolean;
   children: NavLeaf[];
 }
 
@@ -107,6 +111,7 @@ export function useNavTree(): {
           label: page.label as string,
           ...(page.icon ? { icon: page.icon } : {}),
           pluginKey: page.key,
+          ...(page.chrome === 'none' ? { newWindow: true } : {}),
         }));
       return [...builtin, ...pluginItems];
     }
@@ -127,6 +132,7 @@ export function useNavTree(): {
         label: page.label as string,
         ...(page.icon ? { icon: page.icon } : {}),
         pluginKey: page.key,
+        ...(page.chrome === 'none' ? { newWindow: true } : {}),
       }));
   }
 
@@ -176,6 +182,7 @@ export function useNavTree(): {
         order: typeof page.order === 'number' ? 200 + page.order : 300,
         mobileHidden: false,
         ...(page.directory ? { directory: true } : {}),
+        ...(page.chrome === 'none' ? { newWindow: true } : {}),
         children: pluginChildrenFor(path),
       });
     }

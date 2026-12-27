@@ -89,7 +89,7 @@ flowchart LR
 
 | # | 装载点 | 扩展点 | 注册调用 |
 |---|---|---|---|
-| R1 | server | 页面（**菜单 + 路由一次注册**） | `host.ui.page({ path, label, icon, component })`（`icon?: PluginIconRef`） |
+| R1 | server | 页面（**菜单 + 路由一次注册**） | `host.ui.page({ path, label, icon, component, chrome? })`（`icon?: PluginIconRef`；`chrome?: 'host' | 'none'`，默认 `host`） |
 | R2 | server | HTTP 路由（段级模式） | `host.http.route({ method, path, handler })` |
 | R3 | server | 反向方法（worker → master） | `host.methods.handle(name, fn)` |
 | R4 | server | 表迁移（**特殊需求才用**；默认用 `host.dataDir` 自管数据） | `host.db.migrate(name, ddl)` |
@@ -173,6 +173,8 @@ interface ToolbarActionDefinition {
 
 `ui.page` 还带一个 `nav?: boolean`（默认 `true`）：`nav: false` = **只登记路由、不占导航项**，用于"入口在别处但需要一个正式页面"——例如顶栏铃铛的面板里放「查看全部」跳到 `/notifications`，这样既不用在导航里再造一个同名入口，也有正式页可分享/刷新。
 
+**无壳页面 `chrome: 'none'`**（默认 `'host'`）：页面不套管理页 AppShell，整页渲染插件自己的组件（`PluginPageView` 加 `.plugin-page--bare`，`App.vue` 按 `route.meta.chrome === 'none'` 跳过 AppShell；`/chat/:id` 原分支不动）。子页面**继承无壳**：`parent` 指向无壳页，或自身路由在某个无壳页路径之下（服务端在 `listGlobalPageItems()` 解析最终 `chrome`，显式 `'host'` 可覆盖）。前端 `syncPluginRoutes` 对无壳页登记 `<path>/:rest(.*)*` 一条通配路由：根路径与所有子路径都进同一个 `PluginPageView` 实例，**同页子路径变化不 remount**（只更新 `host.route` 并通知订阅者）；刷新/直链靠 `/web/*` SPA fallback。管理页抽屉仍可给无壳页入口（`nav: true`），但点击必须新窗口打开（`AppDrawer` 用 `router.resolve(path).href` + `window.open`，不走 SPA `router.push`）；普通 `chrome:'host'` 页面保持原 SPA 跳转。**能力边界**：平台只给整页容器 + 路由段 + `host.route`（`basePath` / `path` / `subpath` / `query` / `subscribe(fn)` / `go(subpath,{replace?})` / `href(subpath)`）+ `host.api/theme/log/ui`；内部子路由（pushState/popstate 或 hash）、渲染、状态、样式全归插件，平台不提供 router 对象/组件库/共享框架。
+
 - 槽位名**分两空间**：
   - **平台空间**（闭合枚举：`chat.sidebar.right` / `chat.composer.left` / `chat.composer.right`）：平台自己渲染 chrome（sidebar = 左侧 icon 列表 + 容器外框；composer = 输入区左右功能区，按 order 线性挂载，宿主控制禁用态；PC / 移动端都展示，移动端紧凑图标），加一个要改平台 UI 并发版
   - **插件空间**（`<key>.<name>`，如 `im.channel.create`，`key` = 宿主插件 `piServer.key`）：**由某个插件当宿主**时定义的挂载点，提供方注册。平台只校验形态（前缀是合法 key 形态、且不落在保留命名空间 `chat` / `__core__`），**不校验**前缀插件是否存在
@@ -199,16 +201,17 @@ interface ToolbarActionDefinition {
 | 面 | 形状 | 说明 |
 |---|---|---|
 | `sessions` | `call` / `get` / `list` / `status` / `hasRow` / `subscribe` / **`ensure`** / **`systemEvent`** | **`call` 是唯一调用口**：平台方法 `prompt` / `abort` 与插件正向方法同一形状。`sessionId` 永远由调用方给（宿主不提供"选会话"）。`ensure` 是"取/建一个可用会话"，`systemEvent` 是"把非用户消息（信封）交给它" |
-| `agents` | `list` / `get` / `update` | 插件维护自己的配置块 |
+| `agents` | `list` / `get` / `update` / **`create(input)`** | 维护自己的配置块；`create` 与 `POST /api/agents` 同契约（`name` / `workspacePath` / `model` 必需，建 workspace 目录并 normalize `config`，返回 `AgentDTO`），供 APP 内新建系统 agent |
 | `db` | `migrate` / `query` | 读写都开放；每次 query 进审计日志。**默认不用它存插件数据/建表；优先 `host.dataDir` 自管文件，特殊需求才 `migrate` 带前缀表** |
 | `lifecycle` | `onSessionCreated` / `onSessionDisposed` / **`runtime()`** | 会话生命周期钩子 + 只读运行态快照（版本/uptime/端口/池统计；**数据不是句柄**） |
 | `bus` | **`declare`** / `publish` / **`publishAndWait`** / `subscribe` / **`topics`** | **插件间广播**（0..n）：topic 必须先声明，owner 双向受控，发布方拿到送达/处理状态。**handler 返回值一律丢弃** —— 要业务数据请用 `services` |
 | `services` | **`provide`** / `call` / **`list`** | **插件间定向调用**（恰好 1 个提供者）：返回业务数据、错误外抛、无会话上下文。与面 worker 的 `host.methods`（带 `sessionId`、私有）**是两套独立机制** |
 | `attachments` | `upload` / `resolvePath`：附件存取，不给 store 句柄 |
+| `serverConfig` | `get()` / `patch(partial)`：读写 `~/.pi/server/config.json`（与 `GET/PUT /api/config/server` 同一份，浅合并；`workspaceRoot` 运行时派生值不落盘） |
 | `actions` | **`define`** | 一份 handler → 反向 / service / tool / http 四个投影（见下节「动作契约」）。**面向 agent / 别的插件 / 外部的同一个行为只写这一份** |
 | `events`（出口，非能力面） | `emit` | 发给**浏览器**（worker → server → SSE）；server 侧调用会 warn，明确告警而不是静默吞掉。浏览器侧只有 `host.data.subscribe()` 下行，没有 `data.emit` 上行链路 |
 
-内核侧（`packages/core/src/host-api.ts`）声明**八个面**：`db` / `sessions` / `agents` / `lifecycle` / `bus` / `services` / `actions` / `attachments`。`web`（资源前缀）归入口的 HTTP 层，`events` 是出口而不是能力，`outbound` 属于注册面（server 侧变成 `methods.handle`，worker 侧是 `bridge.registerMethod`）。这些能力面只在 **server facet**（以及 server 进程执行的 `web/index.js register`）的 host 上完整提供（含 `dataDir`）；**worker facet 契约只有 `{ bridge, log }`**，**extension facet 只有 `(pi, { bridge })`**（bridge 提供 emit / log / registerMethod / call），需要 server 能力或写 `dataDir` 时通过 `bridge.call('<key>.<method>', ...)` 反调 server facet 注册的 handler。
+内核侧（`packages/core/src/host-api.ts`）声明**八个面 + serverConfig**：`db` / `sessions` / `agents` / `lifecycle` / `bus` / `services` / `actions` / `attachments` / `serverConfig`（server facet host 能力面）。`web`（资源前缀）归入口的 HTTP 层，`events` 是出口而不是能力，`outbound` 属于注册面（server 侧变成 `methods.handle`，worker 侧是 `bridge.registerMethod`）。这些能力面只在 **server facet**（以及 server 进程执行的 `web/index.js register`）的 host 上完整提供（含 `dataDir`）；**worker facet 契约只有 `{ bridge, log }`**，**extension facet 只有 `(pi, { bridge })`**（bridge 提供 emit / log / registerMethod / call），需要 server 能力或写 `dataDir` 时通过 `bridge.call('<key>.<method>', ...)` 反调 server facet 注册的 handler。
 
 **`bus` 与 `events` 不要混**：`bus` 是"发给别的插件"，`events` 是"发给浏览器"。命名冲突过一次（原先想直接复用 `events`），最后按方向拆开。
 
@@ -413,7 +416,7 @@ pi-server plugin reload     # POST /api/extensions/reload
 | `GET /api/plugins` | 静态事实（含 `source: npm\|local`、状态、facet 探测结果） |
 | `GET /api/plugins/:key` | 单插件详情（入口探测 / 关联台账条目；无 `dependencies`；`:key` = `piServer.key`） |
 | `GET /api/plugins/:key/extensions` | 统一运行期注册中心的单插件完整贡献：`{ pluginId, key, loaded, extensions（含 rejected/registerError）, interop（topics/services）, actions, reverseMethods, static（facets/skills/入口/action 描述符）, declared（worker/extension describe + errors） }`；未装载返回空集合（不 404）。worker/extension 真实运行期清单采集不到，详情页明确提示需实际运行后看会话资源 |
-| `GET /api/extensions` | 全局（**只 global scope**）：`pages`（**已摊平菜单字段**）+ 兼容用的 `menus` + **`headerActions`**（R11 管理页顶栏动作，统一 action 形状）+ **`surfaces`**（插件空间槽位 `scope: global`，每项带 `url`）+ **`revs`**（每个插件 `web/` 的 mtime 版本串） |
+| `GET /api/extensions` | 全局（**只 global scope**）：`pages`（**已摊平菜单字段**，含解析后的 `chrome: 'host' | 'none'`）+ 兼容用的 `menus` + **`headerActions`**（R11 管理页顶栏动作，统一 action 形状）+ **`surfaces`**（插件空间槽位 `scope: global`，每项带 `url`）+ **`revs`**（每个插件 `web/` 的 mtime 版本串） |
 | `GET /api/sessions/:id/extensions` | 会话级（**只 session scope**）：`surfaces`（平台空间 `chat.sidebar.right`，不泄漏 global 插件空间）/ `toolCards` / `headerActions`（session 顶栏动作），按 `enabled` 插件 + `activation:always` 过滤；占位会话返回全部 active 插件的会话级注册项；`disabled` 不含因 always 可见的插件 |
 | ~~`POST /api/sessions/:id/plugins/emit`~~ | **已删除**：浏览器无 `data.emit` 上行链路；浏览器→worker 走插件 HTTP（`/api/p/<key>/*`）→ server facet `host.sessions.call(sessionId, '<key>.<method>')`，worker→浏览器只保留 SSE 下行 |
 | `POST /api/extensions/reload` | 重装插件运行期（`plugin reload`）；**dev 实例要打自己的端口**，CLI 的 `plugin reload` 默认找打包实例 |

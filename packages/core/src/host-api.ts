@@ -277,12 +277,31 @@ export interface HostActionsApi {
   clear(): void;
 }
 
+/** `host.agents.create` 入参（与 HTTP `POST /api/agents` 同契约：name / workspacePath / model 必需）。 */
+export interface HostAgentCreateInput {
+  name: string;
+  workspacePath: string;
+  model: string;
+  description?: string;
+  thinkingLevel?: string;
+  config?: AgentConfig;
+}
+
 /** agent 配置能力面。 */
 export interface HostAgentsApi {
   list(): AgentDTO[];
   get(agentId: string): AgentDTO | null;
   /** 部分更新（`id` / `createdAt` 不可改）。不存在时抛错。 */
   update(agentId: string, patch: Partial<Omit<AgentDTO, 'id' | 'createdAt'>>): void;
+  /** 创建系统 agent（建 workspace 目录 + normalize config，与 `POST /api/agents` 同一实现口径）。 */
+  create(input: HostAgentCreateInput): Promise<AgentDTO>;
+}
+
+/** `host.serverConfig`：读写 `~/.pi/server/config.json`（与 `/api/config/server` 同一份）。 */
+export interface HostServerConfigApi {
+  get(): Promise<Record<string, unknown>>;
+  /** 浅合并写入并返回合并后的配置（`workspaceRoot` 是运行时派生值，不落盘）。 */
+  patch(partial: Record<string, unknown>): Promise<Record<string, unknown>>;
 }
 
 /** 生命周期钩子（会话创建 / 终结）+ 只读运行态快照。 */
@@ -341,4 +360,6 @@ export interface HostApi {
   readonly actions: HostActionsApi;
   /** 会话附件存取（收图收文件 / 名字换路径）。 */
   readonly attachments: HostAttachmentsApi;
+  /** 读写服务器配置文件（`~/.pi/server/config.json`；defaultRoute 等系统级配置）。 */
+  readonly serverConfig: HostServerConfigApi;
 }

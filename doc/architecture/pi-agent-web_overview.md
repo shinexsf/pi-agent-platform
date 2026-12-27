@@ -10,7 +10,7 @@ flowchart TB
         Shell["AppShell<br/>顶栏（统一 R11 动作渲染器 / overflow / 浮层）<br/>抽屉导航 + 面包屑"]
         Views["内置视图<br/>Agents / Sessions / Config / Templates / Chat"]
         PluginHost["前端插件宿主<br/>pages / sidebar surfaces / toolbar actions<br/>toolCards / messageRenderers / eventBus / PluginWebHost"]
-        PluginPages["PluginPageView<br/>+ 动态路由 syncPluginRoutes"]
+        PluginPages["PluginPageView<br/>chrome host / none + 动态路由 syncPluginRoutes + host.route<br/>DefaultEntryView（/ → defaultRoute）"]
         Shell --> Views
         Shell --> PluginPages
         Views --> PluginHost
@@ -33,7 +33,8 @@ flowchart TB
 ## 核心思想
 
 - **Vue 3 SPA**（Vite 构建），不引重型组件库，业务组件自写；样式统一走全局 CSS 变量 + scoped style。
-- **导航数据驱动**：一级项来自路由 `meta.navLabel` / `navOrder` / `navIcon`（`components/layout/nav-tree.ts`）+ 插件页/纯目录节点；二级项来自 `CONFIG_SECTIONS`（`/config`）与插件页面的 `parent` 路径（`ui.page({ parent: '/im' | 'config' })`），二级项支持 `icon`（`NavLeaf.icon` + `pluginKey`，`AppDrawer` 用 `PluginIcon` 渲染 AppIcon 名或插件 `asset:` SVG）；纯目录一级节点（`page.directory`）渲染为不可点击分组、不登记路由。
+- **导航数据驱动**：一级项来自路由 `meta.navLabel` / `navOrder` / `navIcon`（`components/layout/nav-tree.ts`）+ 插件页/纯目录节点；二级项来自 `CONFIG_SECTIONS`（`/config`）与插件页面的 `parent` 路径（`ui.page({ parent: '/im' | 'config' })`），二级项支持 `icon`（`NavLeaf.icon` + `pluginKey`，`AppDrawer` 用 `PluginIcon` 渲染 AppIcon 名或插件 `asset:` SVG）；纯目录一级节点（`page.directory`）渲染为不可点击分组、不登记路由。**无壳页**（`page.chrome === 'none'`）入口仍显示在抽屉但 `newWindow: true`：点击 `window.open(router.resolve(path).href)` 新窗口打开（不走 SPA 跳转）；普通 `chrome:'host'` 页保持 `router-link`。
+- **无壳整页与默认入口**：`chrome:'none'` 页面由 `App.vue` 按 `route.meta.chrome === 'none'` 跳过 AppShell（`/chat/:id` 原分支不动），整页渲染插件组件；`/` 路由是 `DefaultEntryView`，拉 `GET /api/config/server` 的 `defaultRoute` 后跳转（未设置/非法/未匹配回退 `/agents`；先等插件路由登记，支持 defaultRoute 指向无壳插件页）；「默认入口」下拉在 设置 → 默认设置（`DefaultSettings.vue`，保存走 `PUT /api/config/server`）。
 - **插件把 UI 当扩展点**：页面、右侧 sidebar 容器（`chat.sidebar.right`）、顶栏动作、工具卡、事件都由服务端注册表驱动，前端只做消费与隔离（详见「前端插件宿主」）。
 - **配置是显式清单**：agent / session / 模板编辑都用同一套「全选 / 清空 / 清理无效项」资源控件；`config` 字段的设计由 `shared-types` 的 `AgentConfig` 决定，前端不引入「跟随默认」这层隐式回落。
 
@@ -51,7 +52,8 @@ flowchart TB
 ## 路由与页面（`src/main.ts`）
 
 ```
-/                         → redirect /agents
+/                         DefaultEntryView（读 /api/config/server.defaultRoute → 跳转；未设置回退 /agents）
+                          （/config/settings 提供「默认入口」下拉，候选：/agents /sessions /config + 已注册插件页）
 /agents                   AgentsListView（新建/查看/编辑：/agents/new、/agents/:id、/agents/:id/edit）
 /sessions                 SessionsListView（详情/编辑：/sessions/:id、/sessions/:id/edit）
 /config                   ConfigView（嵌套路由壳）
@@ -66,7 +68,9 @@ flowchart TB
   /config/logs            SystemLogs
 /plugin-page/:key/:pageId  PluginPageView（旧式插件页兜底路由）
 /chat/:id                 ChatView（不套 AppShell，独立整页布局）
-运行期 addRoute            插件页面（`ui.page({ path, ... })` 注册的真实路径）
+运行期 addRoute            插件页面（`ui.page({ path, ... })` 注册的真实路径；
+                           chrome:'none' 登记 `<path>/:rest(.*)*`，meta.chrome='none'，
+                           根路径与所有子路径复用同一 PluginPageView 实例，子路径变化不 remount）
 ```
 
 `CONFIG_SECTIONS`（`views/config/sections.ts`）是配置模块二级菜单与紧凑端分段控件的单一事实来源；插件可以 `parent: 'config'` 挂到配置下。
@@ -97,7 +101,7 @@ flowchart TB
 
 | 扩展点 | 注册（server / web register） | 前端消费位置 |
 |---|---|---|
-| **R1 页面 + 导航** | `host.ui.page({ path, label, icon, component?, parent?, nav?, directory? })` / `host.ui.directory({ path, label, icon?, order? })`（`icon?: PluginIconRef`） | `plugins/pages.ts`：`refreshPluginPages()` 拉 `/api/extensions` 的 `pages`；`syncPluginRoutes()` 跳过 `directory` 节点、增量 `router.addRoute`；与内置路由冲突时退回 `/plugin-page/<key>/<pageId>`。`nav-tree.ts` 读同一份 `pages`（`parent` 只认路径字符串；目录节点 `directory:true` 渲染为分组，不渲染 router-link；二级项带 `icon` + `pluginKey`）；`AppDrawer.vue` 用 `PluginIcon` 渲染 AppIcon 名或 `asset:` 插件 SVG。`PluginPageView.vue` 调 `mountPluginPage()`；页面可用 `.plugin-page-*` 基础 CSS 类 |
+| **R1 页面 + 导航** | `host.ui.page({ path, label, icon, component?, parent?, nav?, directory?, chrome? })`（`chrome?: 'host' \| 'none'`，默认 `host`；子页继承无壳）/ `host.ui.directory({ path, label, icon?, order? })`（`icon?: PluginIconRef`） | `plugins/pages.ts`：`refreshPluginPages()` 拉 `/api/extensions` 的 `pages`（服务端已解析 `chrome`）；`syncPluginRoutes()` 跳过 `directory` 节点、增量 `router.addRoute`（无壳页登记 `<path>/:rest(.*)*`，meta 带 `chrome` / `pluginBasePath`）；与内置路由冲突时退回 `/plugin-page/<key>/<pageId>`；`initPluginRoutes()` 供冷启动/默认入口等待。`nav-tree.ts` 读同一份 `pages`（`parent` 只认路径字符串；目录节点 `directory:true` 渲染为分组；`chrome:'none'` 标 `newWindow:true`；二级项带 `icon` + `pluginKey`）；`AppDrawer.vue` 用 `PluginIcon` 渲染图标，`newWindow` 项渲染 `<a target=_blank>` + `window.open(router.resolve(path).href)`。`PluginPageView.vue` 调 `mountPluginPage(el, key, pageId, { route })`，无壳页加 `.plugin-page--bare` 占满视口；同页子路径变化不 remount，只调 `createPluginRouteController().notify()` 更新 `host.route` 并通知订阅者；页面可用 `.plugin-page-*` 基础 CSS 类 |
 | **R9 槽位** | `host.ui.slot(...)` 或 `host.session.surfaces.register(...)`（平台空间 `chat.sidebar.right` = rail + 容器外框；`chat.composer.left/right` = 输入区左右功能区；插件空间 `<key>.<name>` 进 `/api/extensions` 的 `surfaces` 带 `url`） | `components/plugin/SlotHost.vue` 调 `mountSlot()`；`ChatView.vue` 用 `listSidebarSurfaces()` 渲染 rail 入口（`PluginIcon` 渲染 `surface.icon`，支持 `asset:`）与 sidebar 内容（只筛 `chat.sidebar.right`）；`InputBox.vue` 用 `SlotHost` 挂载 `chat.composer.left/right`（禁用态；PC / 移动端都展示，移动端紧凑图标）；`host.ui.openSidebar(target, payload?)` → `plugins/sidebarNavigation.ts` → `ChatView` 校验/激活（可跨插件）并经 `SlotHost` 注入 `host.sidebar` |
 | **R10 工具卡** | `host.ui.toolCard({ tool, match?, mode, entry?/regions?, fold? })` | `components/chat/tool-blocks/pluginToolCards.ts`：`ruleFor()` 精确优先、其次最长前缀；`PluginToolCard.vue` / `PluginToolRegion.vue` 挂载组件；`ProcessGroup` 消费 `fold:'never'`，`processGroup.ts` 拆出过程组后由 `StandaloneToolBlock.vue` 独立渲染 |
 | **R12 消息渲染器** | `host.session.messageRenderers.register({ id, target: user-bubble\|user-images\|user-files\|system-event\|custom-message, entry, title?, match?, order?, activation? })`（或 `host.ui.messageRenderer`） | `plugins/messageRenderers.ts`：`refreshMessageRendererRules()`，`rendererFor(target, {customType})` 按 target/match/order/pluginId/id 选唯一规则；`PluginUserMessageBubble.vue` 统一挂载（按 target 构造 snapshot：user 气泡/部件、system-event、custom-message）；内置回退：默认 `.message-user-bubble` / `ImageGrid` / file cards、`SystemEventCard.vue`、`CustomMessageCard.vue` |
@@ -110,6 +114,7 @@ flowchart TB
 - `data`：仅 `subscribe(fn)` 收本插件下行事件 `{ name, data }`；没有 `emit` 上行（触发插件逻辑用 `api` 调插件 HTTP）
 - `api`：`get / post / put / del / blob`，自动拼前缀 `/api/p/<key>`
 - `ui`：通用浏览器 UI 命名空间（所有挂载点都有，含管理页/会话页；后续 confirm 等通用组件也放这里）——`navigate(path)`（通过 `router-navigate.ts`，不暴露 router）、`sheet()`、`toast()`、`openSidebar(target, payload?)`（`target` 支持 surfaceId 字符串或 `{ key|pluginId, surfaceId }` 跨插件；仅会话页有效，返回 `Promise<OpenSidebarResult>`；失败平台自动 info 弱提示；payload 传给面板 `host.sidebar.payload`）
+- `route`：页面挂载点提供（`plugins/route.ts` 的 `createPluginRouteController`）：`basePath` / `path` / `subpath` / `query` + `subscribe(fn)`（popstate / 平台路由变化 / `go()` 时通知，同页不 remount）+ `go(subpath,{replace?})`（拼 SPA base + basePath 后 pushState/replaceState 并通知）+ `href(subpath)`（含 `/web` base 的可分享地址）；非页面挂载点为 `undefined`
 - `sidebar`：仅 `chat.sidebar.right` 面板挂载点提供 `{ surfaceId, payload?, activationKey }`（rail 点击打开时 payload 为 undefined；每次 `openSidebar` 递增 activationKey）
 - `toolCard`：仅工具卡挂载点提供 `call` / `subscribe` / `shell`
 - `messageRenderer`：仅 R12 消息渲染器提供 `{ target, snapshot }`（user-*：`{ id, content, text, images, fileAttachments, timestamp? }`；system-event：`{ id, raw, attrs, kind?, source?, name?, fired?, run?, instruction?, data?, timestamp? }`；custom-message：`{ id, customType, content, text, details?, images, timestamp? }`）

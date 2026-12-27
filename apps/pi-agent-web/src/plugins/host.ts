@@ -145,6 +145,8 @@ export interface MountHostOptions {
   messageRenderer?: PluginWebHost['messageRenderer']
   /** sidebar surface 上下文（只有 chat.sidebar.right 面板挂载点才传）。 */
   sidebar?: PluginWebHost['sidebar']
+  /** 页面路由上下文（页面挂载点传；`host.route`）。 */
+  route?: PluginWebHost['route']
   /** 工具卡片上下文（只有卡片挂载点才传）。 */
   toolCard?: {
     snapshot: ToolCallSnapshot
@@ -312,6 +314,7 @@ export function createPluginHost(options: MountHostOptions): PluginWebHost {
       },
     },
     sidebar: options.sidebar,
+    ...(options.route ? { route: options.route } : {}),
     messageRenderer: options.messageRenderer,
     toolCard: options.toolCard
       ? {
@@ -542,6 +545,7 @@ export async function mountPluginPage(
   container: HTMLElement,
   pluginKey: string,
   pageId: string,
+  options: { route?: PluginWebHost['route'] } = {},
 ): Promise<() => void> {
   const pages = await listPluginPages()
   const page = pages.find((p) => p.key === pluginKey && p.id === pageId)
@@ -555,7 +559,10 @@ export async function mountPluginPage(
   container.appendChild(el)
   try {
     const mod = await importPluginModule(realPluginId, page.key, page.entry)
-    const cleanup = mod.mount(el, createPluginHost({ pluginId: realPluginId, key: page.key }))
+    const cleanup = mod.mount(
+      el,
+      createPluginHost({ pluginId: realPluginId, key: page.key, route: options.route }),
+    )
     return () => {
       try {
         if (typeof cleanup === 'function') cleanup()

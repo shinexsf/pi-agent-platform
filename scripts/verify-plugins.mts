@@ -49,6 +49,7 @@ const {
   getPluginExtensions,
   getPluginRuntimeContributions,
   listGlobalExtensions,
+  listGlobalPageItems,
   listSessionExtensions,
   dispatchPluginRoute,
   normalizePath,
@@ -111,6 +112,18 @@ export default {
     host.ui.page({ path: '/fixture', label: 'Fixture', icon: 'beaker', component: 'page', order: 900 });
     // R1 二级页：挂到别的页面下（parent 只认路径字符串）
     host.ui.page({ path: '/fixture/sub', label: 'Fixture Sub', component: 'page', parent: '/fixture' });
+    // R1 无壳页 + 子页继承（parent 指向无壳页 / 路由在无壳页路径之下）
+    host.ui.page({ path: '/fixture-bare', label: 'Fixture Bare', icon: 'beaker', component: 'page', chrome: 'none', order: 910 });
+    host.ui.page({ path: '/fixture-bare/child', label: 'Fixture Bare Child', component: 'page', parent: '/fixture-bare' });
+    host.ui.page({ path: '/fixture-bare/deep', label: 'Fixture Bare Deep', component: 'page' });
+    // 新 host 能力面（server facet）：serverConfig + agents.create
+    const cfgBefore = await host.serverConfig.get();
+    const cfgAfter = await host.serverConfig.patch({ defaultRoute: '/fixture-bare' });
+    const createdAgent = await host.agents.create({
+      name: 'fixture-created', workspacePath: '/tmp/fixture-created', model: 'test/model',
+      config: { systemPrompt: 'fixture prompt' },
+    });
+    globalThis.__fixtureHostFaces = { cfgBefore, cfgAfter, createdAgent };
     // 纯目录一级节点 + 挂到它下面的二级页（带 icon）
     host.ui.directory({ path: '/fixture-dir', label: 'Fixture Dir', icon: 'folder', order: 60 });
     host.ui.page({ path: '/fixture-dir/child', label: 'Fixture Dir Child', icon: 'check', component: 'page', parent: '/fixture-dir' });
@@ -273,6 +286,7 @@ writePlugin('fixture-illegal', {
 export default {
   init(host) {
     host.ui.page({ path: '/illegal', label: 'Illegal', component: 'x' });
+    host.ui.page({ path: '/illegal-chrome', label: 'Illegal Chrome', component: 'x', chrome: 'full' });
     host.http.route({ method: 'GET', path: '/dup', handler: () => ({}) });
     host.http.route({ method: 'GET', path: '/dup', handler: () => ({}) });          // 重名
     host.http.route({ method: 'GET', path: '/h*', handler: () => ({}) });           // * 不独占一段
@@ -422,6 +436,17 @@ const stubHost = {
     list: () => [{ id: 'a1', name: 'agent' }],
     get: () => ({ id: 'a1', name: 'agent' }),
     update: () => {},
+    create: async (input: Record<string, unknown>) => ({
+      id: 'a_created',
+      ...input,
+      config: input.config ? { ...(input.config as Record<string, unknown>) } : undefined,
+      createdAt: 1,
+      updatedAt: 1,
+    }),
+  },
+  serverConfig: {
+    get: async () => ({ existingKey: 'keep' }),
+    patch: async (partial: Record<string, unknown>) => ({ existingKey: 'keep', ...partial }),
   },
   lifecycle: {
     onSessionCreated: () => () => {},
@@ -474,7 +499,7 @@ check(byId.get('fixture-oldapi')?.status === 'degraded', 'apiVersion 不匹配 �
 await loadPluginExtensions(snapshot, deps);
 
 const full = getPluginExtensions('fixture-full');
-check(full.pages.length === 4, 'R1 页面注册成功（含 parent 二级页 + 纯目录节点 + 目录子页）', full.pages);
+check(full.pages.length === 7, 'R1 页面注册成功（含 parent 二级页 + 纯目录节点 + 目录子页 + 无壳页与其子页）', full.pages);
 check(
   full.pages.some((p) => p.path === '/fixture/sub' && p.parent === '/fixture'),
   'R1 page.parent 原样保留（跨插件挂载只认路径字符串）',
@@ -486,6 +511,34 @@ check(
   '纯目录一级节点（directory: true / entry 空）+ 目录子页 parent/icon',
   full.pages,
 );
+{
+  const globalPages = listGlobalPageItems();
+  const bare = globalPages.find((p) => p.path === '/fixture-bare');
+  const child = globalPages.find((p) => p.path === '/fixture-bare/child');
+  const deep = globalPages.find((p) => p.path === '/fixture-bare/deep');
+  const normal = globalPages.find((p) => p.path === '/fixture');
+  check(bare?.chrome === 'none', 'ui.page chrome:none 透传到 /api/extensions 页面项', bare);
+  check(child?.chrome === 'none', '子页继承无壳（parent 指向 chrome:none 页）', child);
+  check(deep?.chrome === 'none', '子页继承无壳（路由在 chrome:none 页路径之下）', deep);
+  check(normal?.chrome === 'host', '未声明的普通页面 chrome 默认解析为 host', normal);
+}
+{
+  const faces = (globalThis as { __fixtureHostFaces?: {
+    cfgBefore?: Record<string, unknown>;
+    cfgAfter?: Record<string, unknown>;
+    createdAgent?: Record<string, unknown>;
+  } }).__fixtureHostFaces;
+  check(
+    faces?.cfgBefore?.existingKey === 'keep' && faces?.cfgAfter?.defaultRoute === '/fixture-bare',
+    'server facet host.serverConfig.get/patch 穿过 buildHost（浅合并）',
+    faces,
+  );
+  check(
+    faces?.createdAgent?.id === 'a_created' && faces?.createdAgent?.name === 'fixture-created',
+    'server facet host.agents.create 穿过 buildHost',
+    faces?.createdAgent,
+  );
+}
 check(full.surfaces.length === 3, 'R9 挂载点注册成功（sidebar + composer + 插件空间各一）', full.surfaces);
 check(
   full.surfaces.some((x) => x.slot === 'chat.composer.left' && x.id === 'fixture-composer'),
@@ -662,7 +715,7 @@ section('2) 拒绝可见（E）');
 const illegal = getPluginExtensions('fixture-illegal');
 const reasons = illegal.rejected.map((r) => `${r.kind}:${r.reason}`);
 // 原 9 + R11 14 + R12 4 + Phase3 混项 4 = 31 条
-check(illegal.rejected.length === 31, `非法注册 31 条全部进 rejected（实际 ${illegal.rejected.length}）`, reasons);
+check(illegal.rejected.length === 32, `非法注册 32 条全部进 rejected（实际 ${illegal.rejected.length}）`, reasons);
 check(reasons.some((r) => r.includes('重复注册')), '同 method+path 重名被拒');
 check(reasons.some((r) => r.includes('只能作为最后一段')), '* 非末段被拒');
 check(reasons.some((r) => r.includes('必须独占一段')), '* 不独占一段被拒');
@@ -689,6 +742,7 @@ check(reasons.some((r) => r.includes('messageRenderer') && r.includes('入口文
 check(reasons.some((r) => r.includes('messageRenderer') && r.includes('activation 只能是 plugin/always')), '消息渲染器非法 activation 被拒');
 check(reasons.some((r) => r.includes('messageRenderer') && r.includes('同一插件内 messageRenderer id 重复')), '消息渲染器 id 重复被拒');
 check(reasons.some((r) => r.includes('path 必须以 / 开头')), '纯目录节点非法 path 被拒');
+check(reasons.some((r) => r.includes('chrome 只能是 host/none')), '非法 chrome 被拒');
 check(reasons.some((r) => r.includes('fold 只能是 never')), 'toolCard 非法 fold 被拒');
 check(reasons.some((r) => r.includes('custom 不能给 path')), 'custom toolbar 带 path 被拒');
 check(reasons.some((r) => r.includes('match 仅 custom-message 使用')), 'messageRenderer 非 custom-message 带 match 被拒');
