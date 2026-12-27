@@ -13,7 +13,6 @@
 import { ref, computed, onMounted, watch } from 'vue';
 import { toast } from '../../composables/useFeedback';
 import InfoTip from '../../components/ui/InfoTip.vue';
-import { pluginPages, pluginPagePath, refreshPluginPages } from '../../plugins/pages';
 
 // All possible thinking levels from pi SDK
 const ALL_THINKING_LEVELS = [
@@ -47,37 +46,11 @@ const settings = ref<Settings>({});
 const allModels = ref<ModelInfo[]>([]);
 const loading = ref(true);
 const saving = ref(false);
-/** 服务器默认入口（~/.pi/server/config.json 的 defaultRoute；空串 = 未设置，回退 /agents）。 */
-const defaultRoute = ref('');
 
 /** 默认模型的单一控件值：`provider/model`（空串 = 未设置）。 */
 const defaultModelKey = ref('');
 
 const modelKeys = computed(() => allModels.value.map((m) => `${m.provider}/${m.modelId}`));
-
-/** 默认入口候选：内置 /agents /sessions /config + 已注册页面（含 chrome:'none' 根页）。 */
-const defaultRouteOptions = computed(() => {
-  const options: Array<{ value: string; label: string }> = [
-    { value: '/agents', label: 'Agents (/agents)' },
-    { value: '/sessions', label: 'Sessions (/sessions)' },
-    { value: '/config', label: '配置 (/config)' },
-  ];
-  const seen = new Set(options.map((o) => o.value));
-  for (const page of pluginPages.value) {
-    if (page.directory || !page.label) continue;
-    const path = pluginPagePath(page);
-    if (!path.startsWith('/') || seen.has(path)) continue;
-    seen.add(path);
-    options.push({
-      value: path,
-      label: `${page.label} (${path})${page.chrome === 'none' ? ' · 无壳页' : ''}`,
-    });
-  }
-  if (defaultRoute.value && !seen.has(defaultRoute.value)) {
-    options.push({ value: defaultRoute.value, label: defaultRoute.value });
-  }
-  return options;
-});
 
 const modelLabelByKey = computed(() => {
   const map: Record<string, string> = {};
@@ -117,15 +90,11 @@ onMounted(async () => {
 async function loadData() {
   loading.value = true;
   try {
-    const [settingsRes, modelsRes, serverRes] = await Promise.all([
+    const [settingsRes, modelsRes] = await Promise.all([
       fetch('/api/config/settings'),
       fetch('/api/models'),
-      fetch('/api/config/server'),
-      refreshPluginPages(),
     ]);
     const sdkSettings = (await settingsRes.json()) as Settings;
-    const serverCfg = serverRes.ok ? ((await serverRes.json()) as { defaultRoute?: unknown }) : {};
-    defaultRoute.value = typeof serverCfg.defaultRoute === 'string' ? serverCfg.defaultRoute : '';
     settings.value = {
       defaultProvider: sdkSettings.defaultProvider,
       defaultModel: sdkSettings.defaultModel,
@@ -160,25 +129,17 @@ async function saveSettings() {
     const [provider, ...rest] = defaultModelKey.value.split('/');
     const model = rest.join('/');
     // 未设置时写空串而不是省略键：PUT 是浅合并，省略会把旧值留下。
-    const [res, serverRes] = await Promise.all([
-      fetch('/api/config/settings', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          defaultProvider: defaultModelKey.value ? provider : '',
-          defaultModel: defaultModelKey.value ? model : '',
-          defaultThinkingLevel: settings.value.defaultThinkingLevel,
-          enabledModels: settings.value.enabledModels,
-        }),
+    const res = await fetch('/api/config/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        defaultProvider: defaultModelKey.value ? provider : '',
+        defaultModel: defaultModelKey.value ? model : '',
+        defaultThinkingLevel: settings.value.defaultThinkingLevel,
+        enabledModels: settings.value.enabledModels,
       }),
-      fetch('/api/config/server', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ defaultRoute: defaultRoute.value || '' }),
-      }),
-    ]);
+    });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    if (!serverRes.ok) throw new Error(`HTTP ${serverRes.status}`);
     toast('保存成功！新会话与模型选择器会立即使用该默认值。', 'success');
   } catch (err) {
     toast('保存失败: ' + (err as Error).message, 'error');
@@ -223,23 +184,6 @@ function deselectAllModels() {
           <option value="">-- 未设置 --</option>
           <option v-for="key in modelKeys" :key="key" :value="key">
             {{ modelLabelByKey[key] }}
-          </option>
-        </select>
-      </div>
-
-      <!-- Default Entry (server config defaultRoute) -->
-      <div class="form-group">
-        <label class="field-label-line">
-          默认入口
-          <InfoTip
-            text="打开站点根路径（/ → /web/）时自动跳转到的地址；写入 ~/.pi/server/config.json 的 defaultRoute。未设置或指向不存在路由时回退 /agents。"
-            :width="340"
-          />
-        </label>
-        <select v-model="defaultRoute" class="form-select">
-          <option value="">-- 未设置（回退 /agents） --</option>
-          <option v-for="opt in defaultRouteOptions" :key="opt.value" :value="opt.value">
-            {{ opt.label }}
           </option>
         </select>
       </div>

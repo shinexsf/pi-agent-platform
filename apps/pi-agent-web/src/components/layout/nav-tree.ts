@@ -48,6 +48,7 @@ export interface NavNode {
 const CONFIG_SECTION_ICONS: Record<string, string> = {
   models: 'model',
   settings: 'settings',
+  apps: 'architecture',
   mcp: 'tools',
   skills: 'templates',
   prompts: 'code',

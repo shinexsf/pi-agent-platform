@@ -23,6 +23,7 @@ import SessionsListView from './views/SessionsListView.vue';
 import ConfigView from './views/config/ConfigView.vue';
 import ModelsConfig from './views/config/ModelsConfig.vue';
 import DefaultSettings from './views/config/DefaultSettings.vue';
+import AppDesktopSettings from './views/config/AppDesktopSettings.vue';
 import McpServersView from './views/config/McpServersView.vue';
 import PluginsView from './views/config/PluginsView.vue';
 import SkillsConfig from './views/config/SkillsConfig.vue';
@@ -101,6 +102,12 @@ const baseRoutes = [
         meta: { crumbTitleFromParam: 'name', crumbTitle: '编辑 Provider' },
       },
       { path: 'settings', name: 'config-settings', component: DefaultSettings },
+      {
+        path: 'apps',
+        name: 'config-apps',
+        component: AppDesktopSettings,
+        meta: { crumbTitle: 'APP 与桌面' },
+      },
       {
         path: 'mcp',
         name: 'config-mcp',

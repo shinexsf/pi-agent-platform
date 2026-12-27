@@ -7,6 +7,7 @@
  */
 
 import type { PluginRouteHost, PluginRouteSnapshot } from '@shinexsf/pi-plugin-types/web';
+import { spaBase, stripSpaBase } from './spa-base';
 
 function normalizeBasePath(basePath: string): string {
   let p = (basePath || '/').trim();
@@ -15,22 +16,9 @@ function normalizeBasePath(basePath: string): string {
   return p || '/';
 }
 
-function spaBase(): string {
-  const base = import.meta.env.BASE_URL || '/';
-  return base.endsWith('/') ? base : `${base}/`;
-}
-
 /** 当前浏览器地址去掉 SPA base（`/web/` 或 dev 的 `/`）后的应用内路径。 */
 function appPathFromLocation(): string {
-  const base = spaBase();
-  const baseNoTrail = base.replace(/\/+$/, '');
-  let pathname = window.location.pathname || '/';
-  if (baseNoTrail && (pathname === baseNoTrail || pathname.startsWith(`${baseNoTrail}/`))) {
-    pathname = pathname.slice(baseNoTrail.length) || '/';
-  }
-  if (!pathname.startsWith('/')) pathname = `/${pathname}`;
-  if (pathname.length > 1) pathname = pathname.replace(/\/+$/, '');
-  return pathname || '/';
+  return stripSpaBase(window.location.pathname || '/');
 }
 
 function parseQuery(search: string): Record<string, string> {

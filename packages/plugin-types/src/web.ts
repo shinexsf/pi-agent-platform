@@ -164,6 +164,17 @@ export interface PluginWebHost {
   /** 只读会话标识；全局页面（如配置页插件）为空串。 */
   readonly sessionId: string;
   /**
+   * 拼全站地址（带平台 SPA base；**所有挂载点**都有：页面 / 顶栏动作 / 槽位 / 工具卡 / 消息渲染器）。
+   *
+   * 平台是唯一知道部署 base 的地方（生产 `/web/`、开发 `/`），插件不要硬编码 `/web/`。
+   * - `url('/agents')` → base `/` 时 `/agents`；base `/web/` 时 `/web/agents`
+   * - `url()` / `url('/')` → base 根（`/` 或 `/web/`）
+   * - 保留 query / hash；path 不以 `/` 开头按 `/` 处理
+   * - 已带 base 前缀（如 base `/web/` 时传 `/web/agents`）不重复拼（幂等）
+   * - 非法 / 空 / 非字符串 → 返回 base 根
+   */
+  url(path?: string): string;
+  /**
    * 插件事件通道（worker → server → SSE，**仅下行**）。载荷是冻结的普通 JSON。
    * 浏览器需要触发插件逻辑时，调插件自己的 server HTTP 端点，由 server facet
    * 经 `host.sessions.call(sessionId, '<key>.<method>')` 转发到 worker。

@@ -34,7 +34,7 @@ flowchart TB
 
 - **Vue 3 SPA**（Vite 构建），不引重型组件库，业务组件自写；样式统一走全局 CSS 变量 + scoped style。
 - **导航数据驱动**：一级项来自路由 `meta.navLabel` / `navOrder` / `navIcon`（`components/layout/nav-tree.ts`）+ 插件页/纯目录节点；二级项来自 `CONFIG_SECTIONS`（`/config`）与插件页面的 `parent` 路径（`ui.page({ parent: '/im' | 'config' })`），二级项支持 `icon`（`NavLeaf.icon` + `pluginKey`，`AppDrawer` 用 `PluginIcon` 渲染 AppIcon 名或插件 `asset:` SVG）；纯目录一级节点（`page.directory`）渲染为不可点击分组、不登记路由。**无壳页**（`page.chrome === 'none'`）入口仍显示在抽屉但 `newWindow: true`：点击 `window.open(router.resolve(path).href)` 新窗口打开（不走 SPA 跳转）；普通 `chrome:'host'` 页保持 `router-link`。
-- **无壳整页与默认入口**：`chrome:'none'` 页面由 `App.vue` 按 `route.meta.chrome === 'none'` 跳过 AppShell（`/chat/:id` 原分支不动），整页渲染插件组件；`/` 路由是 `DefaultEntryView`，拉 `GET /api/config/server` 的 `defaultRoute` 后跳转（未设置/非法/未匹配回退 `/agents`；先等插件路由登记，支持 defaultRoute 指向无壳插件页）；「默认入口」下拉在 设置 → 默认设置（`DefaultSettings.vue`，保存走 `PUT /api/config/server`）。
+- **无壳整页与默认入口**：`chrome:'none'` 页面由 `App.vue` 按 `route.meta.chrome === 'none'` 跳过 AppShell（`/chat/:id` 原分支不动），整页渲染插件组件；`/` 路由是 `DefaultEntryView`，拉 `GET /api/config/server` 的 `defaultRoute` 后跳转（未设置/非法/未匹配回退 `/agents`；先等插件路由登记，支持 defaultRoute 指向无壳插件页）；「默认入口」下拉在 **设置 → APP 与桌面**（`/config/apps`，`views/config/AppDesktopSettings.vue`；候选只列根页面：内置 `/agents` `/sessions` `/config` + 无 `parent` 且非其他页面子路径的插件根页，无壳根页标「· 无壳页」，当前自定值保留；保存走 `PUT /api/config/server`）。「默认设置」页（`/config/settings`）只管 pi 默认模型/思考等级/启用模型，不再放默认入口。
 - **插件把 UI 当扩展点**：页面、右侧 sidebar 容器（`chat.sidebar.right`）、顶栏动作、工具卡、事件都由服务端注册表驱动，前端只做消费与隔离（详见「前端插件宿主」）。
 - **配置是显式清单**：agent / session / 模板编辑都用同一套「全选 / 清空 / 清理无效项」资源控件；`config` 字段的设计由 `shared-types` 的 `AgentConfig` 决定，前端不引入「跟随默认」这层隐式回落。
 
@@ -53,12 +53,13 @@ flowchart TB
 
 ```
 /                         DefaultEntryView（读 /api/config/server.defaultRoute → 跳转；未设置回退 /agents）
-                          （/config/settings 提供「默认入口」下拉，候选：/agents /sessions /config + 已注册插件页）
+                          （/config/apps「APP 与桌面」提供「默认入口」下拉，候选只列根页面）
 /agents                   AgentsListView（新建/查看/编辑：/agents/new、/agents/:id、/agents/:id/edit）
 /sessions                 SessionsListView（详情/编辑：/sessions/:id、/sessions/:id/edit）
 /config                   ConfigView（嵌套路由壳）
   /config/models          ModelsConfig（ProviderEditor：/config/models/new、/config/models/:name/edit）
-  /config/settings        DefaultSettings
+  /config/settings        DefaultSettings（pi 默认模型/思考等级/启用模型）
+  /config/apps            AppDesktopSettings（APP 与桌面：默认入口 defaultRoute 等）
   /config/mcp             McpServersView
   /config/skills/:name?   SkillsConfig（/config/skills/new → ResourceEditorView）
   /config/prompts/:name?  PromptsConfig（/config/prompts/new → ResourceEditorView）
@@ -110,10 +111,11 @@ flowchart TB
 
 **浏览器侧宿主对象（`PluginWebHost`，`plugins/host.ts#createPluginHost`）**：
 
-- `pluginId`（完整包名）/ `key`（内部 key）/ `sessionId`（全局页面、顶栏面板为空串；会话槽位/工具卡为当前会话）
+- `pluginId`（完整包名）/ `key`（内部 key）/ `sessionId`（全局页面、顶栏面板为空串；会话槽位/工具卡为当前会话）/ `url(path?)`（所有挂载点通用）
 - `data`：仅 `subscribe(fn)` 收本插件下行事件 `{ name, data }`；没有 `emit` 上行（触发插件逻辑用 `api` 调插件 HTTP）
 - `api`：`get / post / put / del / blob`，自动拼前缀 `/api/p/<key>`
 - `ui`：通用浏览器 UI 命名空间（所有挂载点都有，含管理页/会话页；后续 confirm 等通用组件也放这里）——`navigate(path)`（通过 `router-navigate.ts`，不暴露 router）、`sheet()`、`toast()`、`openSidebar(target, payload?)`（`target` 支持 surfaceId 字符串或 `{ key|pluginId, surfaceId }` 跨插件；仅会话页有效，返回 `Promise<OpenSidebarResult>`；失败平台自动 info 弱提示；payload 传给面板 `host.sidebar.payload`）
+- `url(path?)`：所有挂载点提供（`plugins/spa-base.ts#withSpaBase`）——拼全站地址自动带 SPA base（生产 `/web/`、开发 `/`），保留 query/hash，已带 base 幂等，空/非法返回 base 根（`host.url('/agents')` → `/web/agents`；`host.url()` → `/web/`）
 - `route`：页面挂载点提供（`plugins/route.ts` 的 `createPluginRouteController`）：`basePath` / `path` / `subpath` / `query` + `subscribe(fn)`（popstate / 平台路由变化 / `go()` 时通知，同页不 remount）+ `go(subpath,{replace?})`（拼 SPA base + basePath 后 pushState/replaceState 并通知）+ `href(subpath)`（含 `/web` base 的可分享地址）；非页面挂载点为 `undefined`
 - `sidebar`：仅 `chat.sidebar.right` 面板挂载点提供 `{ surfaceId, payload?, activationKey }`（rail 点击打开时 payload 为 undefined；每次 `openSidebar` 递增 activationKey）
 - `toolCard`：仅工具卡挂载点提供 `call` / `subscribe` / `shell`

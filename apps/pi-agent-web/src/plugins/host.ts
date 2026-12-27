@@ -25,6 +25,7 @@ import type {
 } from '@shinexsf/pi-plugin-types/web'
 import { dispatchPluginEvent, onPluginEvent } from './eventBus'
 import { requestOpenSidebar } from './sidebarNavigation'
+import { withSpaBase } from './spa-base'
 
 /** 插件 web 入口导出的契约（panel / modal / page / slot / toolCard 用 mount）。 */
 export interface PluginWebModule {
@@ -254,6 +255,7 @@ export function createPluginHost(options: MountHostOptions): PluginWebHost {
     pluginId,
     key,
     sessionId: sessionId ?? '',
+    url: (path?: string) => withSpaBase(path),
     data: {
       subscribe(fn) {
         // 事件总线按 name 分订阅；这里把本插件所有 name 汇总成一个通道。

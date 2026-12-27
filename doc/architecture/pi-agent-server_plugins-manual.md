@@ -307,6 +307,22 @@ interface PluginRouteHost {
 - 平台只给整页容器 + 路由段 + 当前地址 + 宿主服务（`api` / `theme` / `log` / `ui`）；不提供 router 对象/组件库/共享框架
 - 要挂到管理页（例如设置扩展）仍然声明普通 `ui.page({ path: '/config/my-app', parent: 'config', ... })`（默认 `chrome:'host'`）
 
+### 2.4.3 全站地址 helper：`host.url(path?)`
+
+插件 web 需要拼「带平台 SPA base 的全站地址」时不要硬编码 `/web/`（开发 base 是 `/`，生产是 `/web/`，只有平台知道）。**所有挂载点**（页面 `mount`、顶栏 action `command run(host)` / `panel` / `modal` / `custom`、slot、toolCard、messageRenderer）拿到的 `host` 都有 `host.url(path?)`：
+
+```js
+host.url('/agents');                    // base '/' → '/agents'；base '/web/' → '/web/agents'
+host.url('/app-probe/tasks/42?x=1');    // 保留 query / hash → '/web/app-probe/tasks/42?x=1'
+host.url();                             // base 根：'/' 或 '/web/'
+host.url('/');                          // 同上
+host.url('agents');                     // 不以 / 开头按 / 处理 → '/web/agents'
+host.url('/web/agents');                // 已带 base 前缀 → 幂等，不重复拼
+host.url(''); host.url(null);           // 非法 / 空 → base 根
+```
+
+典型用途：Launcher 顶栏 icon 用 `window.open(host.url('/launcher'))`、桌面点系统 APP 用 `host.url('/agents')`、将来 iframe `src`。平台实现见 `apps/pi-agent-web/src/plugins/spa-base.ts`（与 `host.route` 共用同一 base 推导）。
+
 ### 2.5 `web/index.js` + `web/*.js` —— UI 注册与浏览器组件
 
 `web/` facet 分两段执行：
@@ -349,6 +365,7 @@ export function mount(el, host) {
 
   const off = host.data.subscribe(({ name, data }) => { /* worker 下行事件 */ });
   host.api.get('/stats').then((v) => console.log(v));
+  const fullUrl = host.url('/agents');   // 生产 '/web/agents'，开发 '/agents'
   // 需要触发插件逻辑：调插件自己的 server HTTP（host.api.post(...)），
   // 由 server facet 转发到 worker；浏览器侧没有 host.data.emit。
   // host.api.post('/run', { ... });
@@ -436,6 +453,7 @@ for (const s of mine) {
 | `events`（出口） | `emit(name, data)` —— 仅 worker 侧可用；server 侧调用只记 warn |
 | `dataDir` | 插件私有可写目录绝对路径（`plugin-data/<id>`，已创建）；**插件数据的默认去处**（状态/台账/缓存都放这里，自己维护文件）；不要写 `dir`；无特殊需求不要在平台库建表 |
 | 注册面 `ui` / `http` / `methods` | `ui.page` / `slot` / `headerAction` / `toolCard`；`http.route`；`methods.handle`（反向方法）；旧写法 `global.*` / `session.*` 仍可用 |
+| `url(path?)`（浏览器侧，所有挂载点通用） | 拼全站地址（自动带 SPA base，保留 query/hash；已带 base 幂等；空/非法返回 base 根） |
 | `ui`（浏览器侧，`PluginWebHost`，所有挂载点通用） | `navigate(path)` · `toast` · `sheet` · `openSidebar(target, payload?)`（跨插件；仅会话页有效；返回 `Promise<{ok,reason?,message?}>`，失败平台自动弱提示）；浏览器 host 另有 `data.subscribe`（仅下行，无 emit）、`api.get/post/put/del/blob`、`theme.get/subscribe`、`log`、`route?`（页面挂载点：`basePath/path/subpath/query/subscribe/go/href`）、`sidebar`（仅 sidebar 面板上下文 `surfaceId/payload/activationKey`）、toolCard 专属 `call/subscribe/shell`、messageRenderer 专属 `snapshot` |
 
 **Worker / extension bridge 的方法**
@@ -556,7 +574,7 @@ const n = await host.services.call('notifications.unread', {});
 
 | 约束对象 | 该不该硬 | 现状 |
 |---|---|---|
-| 能力面（能拿到什么） | 硬：少、带类型、带版本 | server / web register host 8 个面 + `serverConfig` + `dataDir`；worker / extension bridge；浏览器 `PluginWebHost`（含页面 `route`）；vendored 类型 |
+| 能力面（能拿到什么） | 硬：少、带类型、带版本 | server / web register host 8 个面 + `serverConfig` + `dataDir`；worker / extension bridge；浏览器 `PluginWebHost`（含所有挂载点 `url` + 页面 `route`）；vendored 类型 |
 | 生命周期（何时存在） | 硬：作者能依赖才能做产品 | 装载/卸载四步、`?v=` 破 ESM 缓存 |
 | 资源回收（干了什么） | **该硬，目前半自愿** | 注册面有 disposer 账本；`mount()` 里的 DOM / 样式 / 监听只能靠插件返回的清理函数 |
 | 构图形态（长什么样） | 软 | 槽位只给容器，画什么由插件决定 |
