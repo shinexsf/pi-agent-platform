@@ -226,6 +226,17 @@ export interface PageRegistration {
   id: string;
   /** 浏览器入口文件名（不含 `.js`），对应 `web/<entry>.js`；纯目录节点为空串。 */
   entry: string;
+  /** 展示名（`ui.page` 会填；即使 `nav:false` 不登记菜单也保留在 DTO 中）。 */
+  label?: string;
+  /** 图标引用（`ui.page` 会填；即使 `nav:false` 不登记菜单也保留在 DTO 中）。 */
+  icon?: PluginIconRef;
+  /** 排序（`ui.page` 会填；即使 `nav:false` 不登记菜单也保留在 DTO 中）。 */
+  order?: number;
+  /**
+   * 是否进导航（`nav:false` 的页面省略菜单，但仍保留 label/icon/order 元数据，
+   * DTO 带 `nav:false` 供消费方区分；`nav` 缺省/true = 进导航）。
+   */
+  nav?: boolean;
   /** true = 纯目录一级节点（只有导航分组，不登记路由、不挂组件）。 */
   directory?: boolean;
   /**

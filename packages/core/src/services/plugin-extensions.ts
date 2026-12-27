@@ -893,6 +893,11 @@ function buildHost(plugin: LoadedPlugin, phase: 'register' | 'init'): PluginHost
         id: pageId,
         entry: def.directory ? '' : (def.component ?? ''),
         path: def.path,
+        // 页面注册自身保留展示元数据：nav:false 不登记 menu 也不丢 label/icon/order。
+        label: def.label,
+        ...(def.icon !== undefined ? { icon: def.icon } : {}),
+        ...(typeof def.order === 'number' ? { order: def.order } : {}),
+        ...(def.nav === false ? { nav: false } : {}),
         ...(def.directory ? { directory: true } : {}),
         ...(typeof def.parent === 'string' && def.parent ? { parent: def.parent } : {}),
         ...(def.chrome ? { chrome: def.chrome } : {}),
@@ -1663,7 +1668,7 @@ export function listGlobalExtensions(): {
 export interface GlobalPageItem extends PageRegistration {
   pluginId: string;
   key: string;
-  /** 导航展示字段（来自引用该页面的菜单；没有菜单就是 `undefined` = 不进导航）。 */
+  /** 展示字段：菜单字段优先，其次页面注册自身保留的 label/icon/order（nav:false 也有）。 */
   path?: string;
   label?: string;
   icon?: string;
@@ -1716,21 +1721,23 @@ export function listGlobalPageItems(): GlobalPageItem[] {
     const byPage = new Map(entry.extensions.menus.map((m) => [m.page, m]));
     for (const page of entry.extensions.pages) {
       const menu = byPage.get(page.id);
+      // 展示字段优先取菜单；nav:false（不登记菜单）时保留页面注册自身的 label/icon/order。
+      const label = menu?.label ?? page.label;
+      const icon = menu?.icon ?? page.icon;
+      const order = menu?.order ?? page.order;
+      // 页面上声明的 `parent` 是跨插件挂载（`/im`）；菜单上的 `parent` 是旧的静态父模块。
+      const parent = menu?.parent ?? page.parent;
       // `ui.page` 把路径写进了页面 id（`<key>/<path>`）；旧式插件没有路径字段，
       // 就退回旧的 `/plugin-page/<key>/<pageId>` 形态（由前端拼）。
       out.push({
         ...page,
         pluginId,
         key,
-        ...(menu
-          ? {
-              label: menu.label,
-              icon: menu.icon,
-              order: menu.order,
-              // 页面上声明的 `parent` 是跨插件挂载（`/im`）；菜单上的 `parent` 是旧的静态父模块。
-              parent: menu.parent ?? page.parent,
-            }
-          : {}),
+        ...(label !== undefined ? { label } : {}),
+        ...(icon !== undefined ? { icon } : {}),
+        ...(order !== undefined ? { order } : {}),
+        ...(parent !== undefined ? { parent } : {}),
+        ...(page.nav === false ? { nav: false } : {}),
       });
     }
   }

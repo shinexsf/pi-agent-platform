@@ -39,9 +39,9 @@ export function pluginPagePath(page: RegistryPageDTO): string {
   return page.path && page.path.startsWith('/') ? page.path : legacyPluginPagePath(page);
 }
 
-/** 进导航的页面（有 label 才显示）。 */
+/** 进导航的页面（有 label 且非 `nav:false`；`nav:false` 页仍保留 label/icon/order 供设置候选用）。 */
 export function navPages(): RegistryPageDTO[] {
-  return pages.value.filter((page) => typeof page.label === 'string' && page.label);
+  return pages.value.filter((page) => typeof page.label === 'string' && page.label && page.nav !== false);
 }
 
 const PREFIX = 'plugin-page:';

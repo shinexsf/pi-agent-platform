@@ -116,6 +116,8 @@ export default {
     host.ui.page({ path: '/fixture-bare', label: 'Fixture Bare', icon: 'beaker', component: 'page', chrome: 'none', order: 910 });
     host.ui.page({ path: '/fixture-bare/child', label: 'Fixture Bare Child', component: 'page', parent: '/fixture-bare' });
     host.ui.page({ path: '/fixture-bare/deep', label: 'Fixture Bare Deep', component: 'page' });
+    // R1 nav:false 页面：不登记导航菜单，但页面注册/DTO 仍保留 label/icon/order
+    host.ui.page({ path: '/fixture-hidden', label: 'Fixture Hidden', icon: 'beaker', component: 'page', chrome: 'none', nav: false, order: 920 });
     // 新 host 能力面（server facet）：serverConfig + agents.create
     const cfgBefore = await host.serverConfig.get();
     const cfgAfter = await host.serverConfig.patch({ defaultRoute: '/fixture-bare' });
@@ -499,7 +501,7 @@ check(byId.get('fixture-oldapi')?.status === 'degraded', 'apiVersion 不匹配 �
 await loadPluginExtensions(snapshot, deps);
 
 const full = getPluginExtensions('fixture-full');
-check(full.pages.length === 7, 'R1 页面注册成功（含 parent 二级页 + 纯目录节点 + 目录子页 + 无壳页与其子页）', full.pages);
+check(full.pages.length === 8, 'R1 页面注册成功（含 parent 二级页 + 纯目录节点 + 目录子页 + 无壳页与其子页 + nav:false 页）', full.pages);
 check(
   full.pages.some((p) => p.path === '/fixture/sub' && p.parent === '/fixture'),
   'R1 page.parent 原样保留（跨插件挂载只认路径字符串）',
@@ -521,6 +523,27 @@ check(
   check(child?.chrome === 'none', '子页继承无壳（parent 指向 chrome:none 页）', child);
   check(deep?.chrome === 'none', '子页继承无壳（路由在 chrome:none 页路径之下）', deep);
   check(normal?.chrome === 'host', '未声明的普通页面 chrome 默认解析为 host', normal);
+  const hidden = globalPages.find((p) => p.path === '/fixture-hidden');
+  check(
+    hidden?.label === 'Fixture Hidden' &&
+      hidden?.icon === 'beaker' &&
+      hidden?.order === 920 &&
+      hidden?.nav === false &&
+      hidden?.chrome === 'none' &&
+      hidden?.directory !== true,
+    'nav:false 页面 DTO 保留 label/icon/order + nav:false（不进目录节点）',
+    hidden,
+  );
+  const rawHidden = full.pages.find((p) => p.path === '/fixture-hidden');
+  check(
+    rawHidden?.label === 'Fixture Hidden' && rawHidden?.icon === 'beaker' && rawHidden?.order === 920 && rawHidden?.nav === false,
+    'nav:false 页面注册自身保留 label/icon/order/nav',
+    rawHidden,
+  );
+  const hiddenMenu = listGlobalExtensions().menus.find(
+    ({ pluginId, def }) => pluginId === 'fixture-full' && def.page === 'fixture-full/fixture-hidden',
+  );
+  check(!hiddenMenu, 'nav:false 页面不登记导航菜单（nav 行为不变）', hiddenMenu);
 }
 {
   const faces = (globalThis as { __fixtureHostFaces?: {

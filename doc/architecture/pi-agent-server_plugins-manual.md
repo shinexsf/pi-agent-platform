@@ -306,6 +306,7 @@ interface PluginRouteHost {
 - 插件内部路由自选：`host.route.go(...)` / 自己 `history.pushState` + `popstate`，或 hash（自己监听 `hashchange`）；刷新/直链可用（`/web/*` SPA fallback）
 - 平台只给整页容器 + 路由段 + 当前地址 + 宿主服务（`api` / `theme` / `log` / `ui`）；不提供 router 对象/组件库/共享框架
 - 要挂到管理页（例如设置扩展）仍然声明普通 `ui.page({ path: '/config/my-app', parent: 'config', ... })`（默认 `chrome:'host'`）
+- `nav:false` 页不登记导航菜单（`nav` 行为不变），但页面注册自身的 `label` / `icon` / `order` 仍保留并出现在 `GET /api/extensions` 的 pages DTO（带 `nav:false`）；设置页候选等元数据消费方因此仍能看到它（如 Launcher 的 `/launcher`）
 
 ### 2.4.3 全站地址 helper：`host.url(path?)`
 
