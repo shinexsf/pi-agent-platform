@@ -9,7 +9,7 @@
  */
 
 import { serveStatic } from '@hono/node-server/serve-static';
-import { Hono } from 'hono';
+import { Hono, type MiddlewareHandler } from 'hono';
 import path from 'node:path';
 import { mkdirSync } from 'node:fs';
 import { logger } from '@pi-agent-platform/core';
@@ -62,10 +62,33 @@ export interface ServerApp {
   dispose(): Promise<void>;
 }
 
+/**
+ * 同源 iframe 策略：`/web/*`（含 SPA fallback HTML 与静态资源）与 `/plugins/*` 响应统一带
+ * `Content-Security-Policy: frame-ancestors 'self'`，只允许同源页面 iframe 嵌入；不设 X-Frame-Options。
+ * 已有 CSP 时保留原指令（缺少 frame-ancestors 才追加），不覆盖。
+ */
+function withFrameAncestorsSelf(): MiddlewareHandler {
+  return async (c, next) => {
+    await next();
+    const existing = c.res.headers.get('content-security-policy');
+    if (!existing) {
+      c.res.headers.set('content-security-policy', "frame-ancestors 'self'");
+    } else if (!/frame-ancestors\b/i.test(existing)) {
+      c.res.headers.set('content-security-policy', `${existing}; frame-ancestors 'self'`);
+    }
+  };
+}
+
 export async function createServerApp(deps: ServerAppDeps): Promise<ServerApp> {
   const { config, db, raw, agentRepo, sessionRepo, templateRepo, attachmentStore, workerPool, hostApi } = deps;
 
   const app = new Hono();
+
+  // 同源 iframe 策略：只覆盖 /web/* 与 /plugins/*（/api/* 不受影响）。
+  const framePolicy = withFrameAncestorsSelf();
+  app.use('/web/*', framePolicy);
+  app.use('/web', framePolicy);
+  app.use('/plugins/*', framePolicy);
 
   // Static dirs (mounted before API routes so /api/* still takes precedence by exact match).
   // /ide/  ——  JCEF 加载 Vue SPA（pi-agent-ide 构建产物）

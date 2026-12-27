@@ -133,6 +133,8 @@ interface SessionContextDTO {
 | `/plugins/<key>/web/<file>` | GET | 插件 web facet 静态资产（同源托管；按 key 快照反查目录，带路径穿越与扩展名白名单校验；`cache-control: no-cache`） |
 | `/plugin-page/<key>/<page-id>` | GET | 旧式插件页的前端兜底路由（SPA 内部路由；url 中 `<page-id>` 形如 `<key>/<id>` 由客户端处理，服务端不校验 pageId） |
 
+> **同源 iframe 策略**：`/web/*`（含 SPA fallback 的 HTML 与静态资源）与 `/plugins/*` 的响应统一带 `Content-Security-Policy: frame-ancestors 'self'`（只允许同源页面 iframe 嵌入；不设 `X-Frame-Options`；若响应已有 CSP 则保留原指令、缺少 `frame-ancestors` 时追加）。`/api/*` 不受该策略头影响。前端系统页路由加 `?embed=1` 即不套 AppShell（见 [pi-agent-web_overview](pi-agent-web_overview.md)）。
+
 ```jsonc
 // GET /api/plugins（列表，顶层带 facetSupport 与 pluginsDir）
 { "plugins": [{ "id": "@shinexsf/plugin-preview", "key": "preview", "version": "0.1.0",

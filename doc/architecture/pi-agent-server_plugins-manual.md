@@ -307,6 +307,7 @@ interface PluginRouteHost {
 - 平台只给整页容器 + 路由段 + 当前地址 + 宿主服务（`api` / `theme` / `log` / `ui`）；不提供 router 对象/组件库/共享框架
 - 要挂到管理页（例如设置扩展）仍然声明普通 `ui.page({ path: '/config/my-app', parent: 'config', ... })`（默认 `chrome:'host'`）
 - `nav:false` 页不登记导航菜单（`nav` 行为不变），但页面注册自身的 `label` / `icon` / `order` 仍保留并出现在 `GET /api/extensions` 的 pages DTO（带 `nav:false`）；设置页候选等元数据消费方因此仍能看到它（如 Launcher 的 `/launcher`）
+- **同源 iframe 嵌入**：`chrome:'none'` 页本身无壳；`chrome:'host'` 系统页可在 URL 加 `?embed=1`（如 `/web/agents?embed=1`）进入 bare layout（不套 AppShell，`<html data-embed="1">`）。服务端 `/web/*` 与 `/plugins/*` 响应带 `Content-Security-Policy: frame-ancestors 'self'`（仅同源可嵌入）
 
 ### 2.4.3 全站地址 helper：`host.url(path?)`
 
